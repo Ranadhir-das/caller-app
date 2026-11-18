@@ -70,7 +70,11 @@ export function CallerTabBar({ state, descriptors, navigation, insets, accent = 
               onLongPress={() => navigation.emit({ type: 'tabLongPress', target: route.key })}
               style={({ pressed }) => [styles.tab, selected && styles.selected, pressed && styles.pressed]}
             >
-              <TabIcon name={route.name} selected={selected} accent={accent} inactive={inactiveTint} />
+              {options.tabBarIcon ? (
+                options.tabBarIcon({ focused: selected, color: selected ? accent : inactiveTint, size: 22 })
+              ) : (
+                <TabIcon name={route.name} selected={selected} accent={accent} inactive={inactiveTint} />
+              )}
               <Text
                 numberOfLines={1}
                 maxFontSizeMultiplier={1.1}

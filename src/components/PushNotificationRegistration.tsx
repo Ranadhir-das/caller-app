@@ -1,4 +1,4 @@
-import { isCallerCapable, isCounselorCapable } from '@/services/capabilities';
+import { isCallerCapable, isCounselorCapable, isAdminCapable } from '@/services/capabilities';
 import { useEffect } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { setupNotificationListeners } from '@/services/notifications';
@@ -13,12 +13,13 @@ export function PushNotificationRegistration() {
   const navigation = useRootNavigationState();
   const canOpenLead = isCallerCapable(user) && !user?.needs_onboarding;
   const canOpenCounselor = isCounselorCapable(user) && !user?.needs_onboarding;
+  const canOpenAdmin = isAdminCapable(user) && !user?.needs_onboarding;
   useEffect(() => {
     if (loading || !token || userId == null || !navigation?.key) return;
     let disposed = false;
     const requests = new Set<AbortController>();
     const cleanup = setupNotificationListeners(token, (data, identifier) => {
-      const target = websiteLeadNotificationTarget(data, canOpenLead, true, canOpenCounselor);
+      const target = websiteLeadNotificationTarget(data, canOpenLead, true, canOpenCounselor, canOpenAdmin);
       if (!target) return false;
       const controller = new AbortController();
       requests.add(controller);
@@ -34,6 +35,6 @@ export function PushNotificationRegistration() {
       return true;
     });
     return () => { disposed = true; requests.forEach(request => request.abort()); cleanup(); };
-  }, [loading, token, userId, navigation?.key, canOpenLead, canOpenCounselor]);
+  }, [loading, token, userId, navigation?.key, canOpenLead, canOpenCounselor, canOpenAdmin]);
   return null;
 }

@@ -2,12 +2,27 @@ export function websiteLeadNotificationTarget(
   data: unknown,
   authenticatedCaller: boolean,
   authenticatedEmployee = authenticatedCaller,
-  authenticatedCounselor = false
+  authenticatedCounselor = false,
+  authenticatedAdmin = false
 ) {
   if (!authenticatedEmployee || !data || typeof data !== 'object') return null;
   const payload = data as Record<string, unknown>;
   const positiveId = (value: unknown) => (typeof value === 'number' || typeof value === 'string')
     && /^[1-9]\d*$/.test(String(value)) && Number.isSafeInteger(Number(value));
+
+  if (authenticatedAdmin && payload.type === 'LEAVE_REQUEST') {
+    return { pathname: '/admin/notifications' as const, params: { tab: 'leaves' } };
+  }
+  if (authenticatedAdmin && payload.type === 'PENDING_LEADS') {
+    return { pathname: '/admin/notifications' as const, params: { tab: 'leads' } };
+  }
+  if (authenticatedAdmin && payload.type === 'ATTENDANCE_CORRECTION') {
+    return { pathname: '/admin/notifications' as const, params: { tab: 'attendance' } };
+  }
+  if (authenticatedAdmin && payload.type === 'NOTICE') {
+    return { pathname: '/admin/notices' as const, params: { noticeId: String(payload.notice_id || '') } };
+  }
+
   if (payload.type === 'TEAM_CHAT' && positiveId(payload.channel_id)) {
     return { pathname: '/chat' as const, params: { channelId: String(payload.channel_id) } };
   }

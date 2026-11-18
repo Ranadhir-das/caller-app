@@ -76,3 +76,15 @@ export function isProjectWorker(user?: CapabilityUser | null): boolean {
     role === 'MANAGER'
   );
 }
+
+/** Determine if a user has Admin or Management capability.
+ *  Admins have access to the mobile admin portal (Overview, Performance, Notices, Approvals).
+ */
+export function isAdminCapable(user?: CapabilityUser | null): boolean {
+  if (!user) return false;
+  if (user.capabilities && typeof user.capabilities === 'object' && typeof user.capabilities.admin === 'boolean') {
+    return user.capabilities.admin;
+  }
+  const role = (user.role || '').toUpperCase();
+  return role === 'ADMIN' || role === 'SUPER_ADMIN' || role === 'MANAGER';
+}

@@ -16,6 +16,7 @@ import { CallerAvatar } from '@/components/CallerAvatar';
 import { VectorIcon } from '@/components/VectorIcon';
 import { useAuth } from '@/context/AuthContext';
 import { useEmployeeWorkspace } from '@/context/EmployeeWorkspaceContext';
+import { isAdminCapable } from '@/services/capabilities';
 
 export default function ProfileScreen() {
   const styles = useAppStyles(createStyles);
@@ -249,6 +250,30 @@ export default function ProfileScreen() {
         <Text style={styles.disclaimerText}>
           Account details and permissions are managed by your administrator.
         </Text>
+
+        {/* Section: Administration (if authorized) */}
+        {isAdminCapable(user) && (
+          <>
+            <Text style={styles.sectionHeader}>ADMINISTRATION</Text>
+            <View style={styles.infoGroupCard}>
+              <Pressable
+                style={styles.infoRow}
+                onPress={() => router.push('/admin' as never)}
+                accessibilityRole="button"
+                accessibilityLabel="Open Admin Portal"
+              >
+                <View style={[styles.infoIconBox, { backgroundColor: '#EEF2FF' }]}>
+                  <VectorIcon name="overview" color="#4F46E5" size={18} />
+                </View>
+                <View style={styles.infoTextContainer}>
+                  <Text style={styles.infoLabel}>Admin Portal</Text>
+                  <Text style={styles.infoValue}>Overview, Performance, Notices & Approvals</Text>
+                </View>
+                <VectorIcon name="chevron-right" color={colors.muted} size={18} />
+              </Pressable>
+            </View>
+          </>
+        )}
 
         {/* Section: Preferences */}
         <Text style={styles.sectionHeader}>PREFERENCES & SETTINGS</Text>

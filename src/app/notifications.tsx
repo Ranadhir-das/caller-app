@@ -1,4 +1,4 @@
-import { isCallerCapable, isCounselorCapable } from '@/services/capabilities';
+import { isCallerCapable, isCounselorCapable, isAdminCapable } from '@/services/capabilities';
 import { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, AppState, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
@@ -88,7 +88,8 @@ export default function NotificationsScreen() {
           if (item) {
             const isCaller = isCallerCapable(user) && !user?.needs_onboarding;
             const isCounselor = isCounselorCapable(user) && !user?.needs_onboarding;
-            const target = websiteLeadNotificationTarget(item.data, isCaller, !!user, isCounselor);
+            const isAdmin = isAdminCapable(user) && !user?.needs_onboarding;
+            const target = websiteLeadNotificationTarget(item.data, isCaller, !!user, isCounselor, isAdmin);
             if (target) {
               router.push({ ...target, params: { ...target.params,
                 ...(target.pathname === '/lead-details' ? { fromNotification: '1' } : {}),

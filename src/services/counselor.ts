@@ -1,5 +1,5 @@
 import { apiRequest } from './api';
-import { isCallerCapable, isCounselorCapable, isDualRole, type UserCapabilities } from './capabilities';
+import { isCallerCapable, isCounselorCapable, isDualRole, isAdminCapable, type UserCapabilities } from './capabilities';
 
 /** Counselor workflow API + pure helpers. Counselors never touch caller outcomes, course or year. */
 
@@ -287,10 +287,16 @@ export function isCounselor(user?: { role?: string | null; capabilities?: UserCa
   return isCounselorCapable(user);
 }
 
-/** Counselors land in their own workspace; dual-role and callers keep the existing '/employee' landing. */
-export function homeRouteFor(user?: { role?: string | null; capabilities?: UserCapabilities | null; needs_onboarding?: boolean } | null): '/counselor' | '/employee' {
+/** Admins land in Admin Portal; Counselors land in their own workspace; callers and dual-role keep '/employee'. */
+export function homeRouteFor(user?: { role?: string | null; capabilities?: UserCapabilities | null; needs_onboarding?: boolean } | null): '/admin' | '/counselor' | '/employee' {
+  if (isAdminCapable(user) && !user?.needs_onboarding) {
+    return '/admin';
+  }
   return isCounselorCapable(user) && !isCallerCapable(user) && !user?.needs_onboarding ? '/counselor' : '/employee';
 }
+
+/** Routes an admin may open in the admin portal. */
+export const ADMIN_ROUTES = ['/admin', '/admin/index', '/admin/performance', '/admin/notices', '/admin/notifications'];
 
 /** Routes a counselor may open: their workspace plus shared employee/account screens. */
 export const COUNSELOR_ROUTES = ['/counselor', '/counselor/index', '/counselor/add-lead', '/counselor/quick-capture', '/counselor/leads', '/counselor/more',

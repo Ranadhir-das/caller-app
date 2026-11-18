@@ -2,6 +2,8 @@ export const API_BASE_URL = (
   process.env.EXPO_PUBLIC_API_BASE_URL || "https://vaaniapp.co.in/api/v1"
 ).replace(/\/+$/, "");
 
+export const CRM_BASE_URL = API_BASE_URL.replace(/\/api\/v1$/, "");
+
 // The CRM's own app-introduction/download page, on whatever host this build
 // points at - derived from API_BASE_URL rather than hardcoded, so a local dev
 // build links to the local dev server and a production build links to the

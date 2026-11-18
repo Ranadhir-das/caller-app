@@ -32,8 +32,8 @@ import { ActivityProvider } from '@/context/ActivityContext';
 import { EmployeeWorkspaceProvider } from '@/context/EmployeeWorkspaceContext';
 import { DialerSessionProvider } from '@/context/DialerSessionContext';
 import { LeadProvider } from '@/context/LeadContext';
-import { COUNSELOR_ROUTES, isCounselor } from '@/services/counselor';
-import { isCallerCapable, isCounselorCapable, isDualRole } from '@/services/capabilities';
+import { ADMIN_ROUTES, COUNSELOR_ROUTES, isCounselor } from '@/services/counselor';
+import { isCallerCapable, isCounselorCapable, isDualRole, isAdminCapable } from '@/services/capabilities';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -75,6 +75,22 @@ function AuthRedirect() {
     const isEmployeePath = employeeRoutes.includes(pathname) || pathname.startsWith('/projects');
     const canCaller = isCallerCapable(user) && !user.needs_onboarding;
     const canCounselor = isCounselorCapable(user) && !user.needs_onboarding;
+    const canAdmin = isAdminCapable(user) && !user.needs_onboarding;
+    const isAdminPath = pathname.startsWith('/admin') || ADMIN_ROUTES.includes(pathname);
+
+    // Admin entry flow: admins land in /admin
+    if (canAdmin) {
+      if (pathname === '/login' || (!isEmployeePath && !isAdminPath && !canCaller && !canCounselor)) {
+        router.replace('/admin' as never);
+      }
+      return;
+    }
+
+    // If on an admin route without admin capability, redirect out
+    if (isAdminPath && !canAdmin) {
+      router.replace(canCounselor ? ('/counselor' as never) : ('/employee' as never));
+      return;
+    }
 
     // Pure counselor entry flow: counselors land in /counselor
     if (canCounselor && !canCaller) {
@@ -143,6 +159,9 @@ function AppNavigator() {
           <Stack.Screen name="activity" />
           <Stack.Screen name="points-breakup" />
           <Stack.Screen name="performance" />
+        </Stack.Protected>
+        <Stack.Protected guard={isAdminCapable(user) && !user?.needs_onboarding}>
+          <Stack.Screen name="admin" />
         </Stack.Protected>
         <Stack.Protected guard={isCallerCapable(user) && !user?.needs_onboarding}>
           <Stack.Screen name="direct-dialer" />
