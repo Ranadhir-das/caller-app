@@ -1,7 +1,74 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
+import { Platform } from "react-native";
 import { apiRequest } from "./api";
 
 const TOKEN_KEY = "caller_auth_token";
+const SESSION_KEY = "caller_session_id";
+export const IOS_INSTALL_MARKER_KEY = "vaani.ios.install_marker.v1";
+
+function getSecureStoreWriteOptions(): SecureStore.SecureStoreOptions | undefined {
+  if (
+    Platform.OS === "ios" &&
+    typeof SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY === "number"
+  ) {
+    return { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+  }
+  return undefined;
+}
+
+export type IosKeychainHygieneResult = {
+  clean: boolean;
+  scrubbed: boolean;
+  reason?: string;
+};
+
+/**
+ * iOS Keychain entries survive app uninstallation, whereas AsyncStorage lives in
+ * the app sandbox and is wiped on uninstall. On a fresh iOS installation (marker absent),
+ * scrub any residual Keychain session credentials (`caller_auth_token`, `caller_session_id`),
+ * verify both read back as `null`, and only write the marker after verified deletion.
+ * Fails closed (`clean: false`) if deletion or verification cannot be confirmed.
+ */
+export async function ensureIosFreshInstallKeychainHygiene(): Promise<IosKeychainHygieneResult> {
+  if (Platform.OS !== "ios") {
+    return { clean: true, scrubbed: false };
+  }
+
+  try {
+    const marker = await AsyncStorage.getItem(IOS_INSTALL_MARKER_KEY);
+    if (marker === "1") {
+      return { clean: true, scrubbed: false };
+    }
+
+    await Promise.allSettled([
+      SecureStore.deleteItemAsync(TOKEN_KEY),
+      SecureStore.deleteItemAsync(SESSION_KEY),
+    ]);
+
+    const [remainingToken, remainingSession] = await Promise.all([
+      SecureStore.getItemAsync(TOKEN_KEY),
+      SecureStore.getItemAsync(SESSION_KEY),
+    ]);
+
+    if (remainingToken !== null || remainingSession !== null) {
+      return {
+        clean: false,
+        scrubbed: false,
+        reason: "Residual iOS Keychain session credentials could not be cleared.",
+      };
+    }
+
+    await AsyncStorage.setItem(IOS_INSTALL_MARKER_KEY, "1");
+    return { clean: true, scrubbed: true };
+  } catch (error) {
+    return {
+      clean: false,
+      scrubbed: false,
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
 
 export type { UserCapabilities } from './capabilities';
 export { isCallerCapable, isCounselorCapable, isDualRole, isFaceVerificationExempt } from './capabilities';
@@ -19,8 +86,6 @@ export type LoggedInUser = {
   shift_workflow_enabled?: boolean;
   shift_geofence_enforced?: boolean;
 };
-
-const SESSION_KEY = "caller_session_id";
 
 export type LoginChallenge = {
   status: "PENDING" | "ENROLLMENT_REQUIRED" | "PHOTO_REQUIRED";
@@ -83,8 +148,14 @@ export async function verifyLogin(
   });
 
   if ("token" in response) {
-    await SecureStore.setItemAsync(TOKEN_KEY, response.token);
-    await SecureStore.setItemAsync(SESSION_KEY, response.session_id);
+    const writeOptions = getSecureStoreWriteOptions();
+    if (writeOptions) {
+      await SecureStore.setItemAsync(TOKEN_KEY, response.token, writeOptions);
+      await SecureStore.setItemAsync(SESSION_KEY, response.session_id, writeOptions);
+    } else {
+      await SecureStore.setItemAsync(TOKEN_KEY, response.token);
+      await SecureStore.setItemAsync(SESSION_KEY, response.session_id);
+    }
   }
 
   return response;
@@ -152,7 +223,12 @@ export async function sessionHeartbeat(token: string, active: boolean) {
   if (!session_id) {
     const result = await apiRequest<{session_id: string}>('/mobile/session/', {token, method: 'POST', body: {action: 'start'}});
     session_id = result.session_id;
-    await SecureStore.setItemAsync(SESSION_KEY, session_id);
+    const writeOptions = getSecureStoreWriteOptions();
+    if (writeOptions) {
+      await SecureStore.setItemAsync(SESSION_KEY, session_id, writeOptions);
+    } else {
+      await SecureStore.setItemAsync(SESSION_KEY, session_id);
+    }
   }
   await apiRequest('/mobile/session/', {token, method: 'POST', body: {session_id, action: 'heartbeat', active}});
 }

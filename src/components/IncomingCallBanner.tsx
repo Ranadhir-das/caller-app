@@ -12,14 +12,19 @@ import CallstateModule, { type CallStateEvent } from '../../modules/callstate/sr
 import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeContext';
 
 export function IncomingCallBanner() {
+  if (Platform.OS !== 'android') {
+    return null;
+  }
+  return <AndroidIncomingCallBanner />;
+}
+
+function AndroidIncomingCallBanner() {
   const styles = useAppStyles(createStyles);
   const { colors } = useAppTheme();
   const ringingNumberRef = useRef<string | null>(null);
   const [promptNumber, setPromptNumber] = useState<string | null>(null);
 
   useEffect(() => {
-    if (Platform.OS !== 'android') return;
-
     try {
       const subscription = CallstateModule.addListener(
         'onCallStateChanged',

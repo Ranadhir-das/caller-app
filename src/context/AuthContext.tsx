@@ -9,6 +9,7 @@ import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import {
+    ensureIosFreshInstallKeychainHygiene,
     sessionHeartbeat,
     getCurrentUser,
     getStoredToken,
@@ -100,6 +101,14 @@ export function AuthProvider({
 
   const restoreSession = async () => {
     try {
+      const hygiene = await ensureIosFreshInstallKeychainHygiene();
+      if (!hygiene.clean) {
+        console.warn("iOS Keychain hygiene check failed closed:", hygiene.reason);
+        setToken(null);
+        setUser(null);
+        return;
+      }
+
       const storedToken = await getStoredToken();
 
       if (!storedToken) {
