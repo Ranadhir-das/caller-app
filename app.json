@@ -1,15 +1,15 @@
 {
   "expo": {
-    "name": "Vaani Admin",
+    "name": "Vaani",
     "slug": "vaani",
     "version": "2.1.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "vaani-admin",
+    "scheme": "vaani",
     "userInterfaceStyle": "automatic",
     "ios": {
       "icon": "./assets/images/icon.png",
-      "bundleIdentifier": "com.vaani.admin"
+      "bundleIdentifier": "com.vaani.caller"
     },
     "android": {
       "versionCode": 30,
@@ -19,7 +19,7 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.vaani.admin",
+      "package": "com.vaani.caller",
       "googleServicesFile": "./google-services.json",
       "permissions": [
         "android.permission.CAMERA",

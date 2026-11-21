@@ -21,8 +21,22 @@ export type WhatsAppInitiateResult = {
   source: string;
 };
 
-export function listWhatsAppTemplates(token: string): Promise<WhatsAppTemplate[]> {
-  return apiRequest<WhatsAppTemplate[]>("/mobile/whatsapp/templates/", { token });
+const templatesCache = new Map<string, { items: WhatsAppTemplate[]; fetchedAt: number }>();
+const TEMPLATES_CACHE_TTL_MS = 60_000;
+
+export function getCachedWhatsAppTemplates(token: string | null | undefined): WhatsAppTemplate[] | null {
+  if (!token) return null;
+  return templatesCache.get(token)?.items ?? null;
+}
+
+export async function listWhatsAppTemplates(token: string, options?: { force?: boolean }): Promise<WhatsAppTemplate[]> {
+  const cached = templatesCache.get(token);
+  if (!options?.force && cached && Date.now() - cached.fetchedAt < TEMPLATES_CACHE_TTL_MS) {
+    return cached.items;
+  }
+  const items = await apiRequest<WhatsAppTemplate[]>("/mobile/whatsapp/templates/", { token });
+  templatesCache.set(token, { items, fetchedAt: Date.now() });
+  return items;
 }
 
 export function normalizeWhatsAppPhone(phone: string): string {
@@ -101,11 +115,14 @@ export async function launchWhatsAppHandoff(
   }
 }
 
-export function saveWhatsAppTemplate(token: string, data: { title: string; message: string }, id?: number) {
-  return apiRequest<WhatsAppTemplate>(`/mobile/whatsapp/templates/${id ? `${id}/` : ''}`, {
+export async function saveWhatsAppTemplate(token: string, data: { title: string; message: string }, id?: number) {
+  const saved = await apiRequest<WhatsAppTemplate>(`/mobile/whatsapp/templates/${id ? `${id}/` : ''}`, {
     token, method: id ? 'PATCH' : 'POST', body: data,
   });
+  templatesCache.delete(token);
+  return saved;
 }
-export function deleteWhatsAppTemplate(token: string, id: number) {
-  return apiRequest<void>(`/mobile/whatsapp/templates/${id}/`, { token, method: 'DELETE' });
+export async function deleteWhatsAppTemplate(token: string, id: number) {
+  await apiRequest<void>(`/mobile/whatsapp/templates/${id}/`, { token, method: 'DELETE' });
+  templatesCache.delete(token);
 }

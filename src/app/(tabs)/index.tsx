@@ -4,7 +4,7 @@ import { CallerPointsCard } from '@/components/CallerPointsCard';
 import { ActivityStatusWidget } from '@/components/ActivityStatusWidget';
 import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeContext';
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AppState, Pressable, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { maskPhoneNumber } from '@/utils/phoneMask';
@@ -42,29 +42,54 @@ export default function HomeScreen() {
     };
   }, []);
 
-  const { leads, callHistory, dashboardFollowUps, refresh } = useLeads();
+  const { leads, callHistory, dashboardFollowUps, refresh, getNextPendingLead } = useLeads();
+  const dialerNavLockRef = useRef(false);
   useFocusEffect(useCallback(() => {
+    dialerNavLockRef.current = false;
     void refresh();
     const timer = setInterval(() => { if (AppState.currentState === 'active') void refresh(); }, 60_000);
     return () => clearInterval(timer);
   }, [refresh]));
-  const recentActivity = callHistory
-    .slice()
-    .sort(
-      (a, b) =>
-        new Date(b.calledAt).getTime() -
-        new Date(a.calledAt).getTime()
-    )
-    .slice(0, 5);
+  const recentActivity = useMemo(
+    () =>
+      callHistory
+        .slice(0, 25)
+        .sort(
+          (a, b) =>
+            new Date(b.calledAt).getTime() -
+            new Date(a.calledAt).getTime()
+        )
+        .slice(0, 5),
+    [callHistory]
+  );
 
   const { session, startSession } = useDialerSession();
-  const allFollowUps = dashboardFollowUps.filter(item => isDueFollowUp(item, clock)).map(item => ({
-    id: String(item.id), leadId: item.lead == null ? null : String(item.lead),
-    name: item.lead_name || leads.find(lead => lead.id === String(item.lead))?.name || item.phone_number || 'Follow-up',
-    phone: item.lead_phone || leads.find(lead => lead.id === String(item.lead))?.phone || item.phone_number,
-    followUpDate: item.scheduled_at, notes: item.notes,
-  }));
-  const overdueFollowUps = allFollowUps.filter(item => followUpCategory(item.followUpDate) === 'Overdue');
+  const leadById = useMemo(() => {
+    const map = new Map<string, (typeof leads)[number]>();
+    for (const l of leads) map.set(l.id, l);
+    return map;
+  }, [leads]);
+  const allFollowUps = useMemo(
+    () =>
+      dashboardFollowUps
+        .filter(item => isDueFollowUp(item, clock))
+        .map(item => {
+          const matchedLead = item.lead != null ? leadById.get(String(item.lead)) : undefined;
+          return {
+            id: String(item.id),
+            leadId: item.lead == null ? null : String(item.lead),
+            name: item.lead_name || matchedLead?.name || item.phone_number || 'Follow-up',
+            phone: item.lead_phone || matchedLead?.phone || item.phone_number,
+            followUpDate: item.scheduled_at,
+            notes: item.notes,
+          };
+        }),
+    [dashboardFollowUps, clock, leadById]
+  );
+  const overdueFollowUps = useMemo(
+    () => allFollowUps.filter(item => followUpCategory(item.followUpDate) === 'Overdue'),
+    [allFollowUps]
+  );
 
   const {
     callsAttempted,
@@ -77,20 +102,25 @@ export default function HomeScreen() {
     skipped,
   } = session.stats;
 
-  const completedCalls = leads.filter(
-    (lead) => lead.status !== 'pending'
-  ).length;
+  const completedCalls = useMemo(
+    () => leads.filter((lead) => lead.status !== 'pending').length,
+    [leads]
+  );
   
   const followUps = allFollowUps.length;
 
   const totalStudents = leads.length;
 
-  const todayCalls = callHistory.filter((call) => {
-    const callDate = new Date(call.calledAt);
-    const today = new Date();
-  
-    return callDate.toDateString() === today.toDateString();
-  }).length;
+  const todayCalls = useMemo(() => {
+    const todayStr = new Date().toDateString();
+    let count = 0;
+    for (const call of callHistory) {
+      if (new Date(call.calledAt).toDateString() === todayStr) {
+        count++;
+      }
+    }
+    return count;
+  }, [callHistory]);
   
   const progress =
     totalStudents > 0
@@ -140,12 +170,7 @@ export default function HomeScreen() {
       <View style={styles.statsContainer}>
         <View style={styles.statCard}>
           <Text style={styles.statNumber}>
-            {callHistory.filter((call) => {
-            const callDate = new Date(call.calledAt);
-            const today = new Date();
-          
-            return callDate.toDateString() === today.toDateString();
-          }).length}
+            {todayCalls}
           </Text>
           <Text style={styles.statLabel}>Today's Calls</Text>
         </View>
@@ -169,7 +194,8 @@ export default function HomeScreen() {
           <Pressable
             style={styles.startButton}
             onPress={() => {
-              const nextStudent = leads.find(
+              if (dialerNavLockRef.current) return;
+              const nextStudent = getNextPendingLead() ?? leads.find(
                 (lead) => lead.status === 'pending'
               );
             
@@ -182,15 +208,22 @@ export default function HomeScreen() {
                 return;
               }
             
-              // Start a completely new session.
-              startSession();
-            
+              dialerNavLockRef.current = true;
+              setTimeout(() => {
+                dialerNavLockRef.current = false;
+              }, 1000);
+
               router.push({
                 pathname: '/dialer',
                 params: {
                   id: nextStudent.id,
                 },
               });
+
+              // Defer session reset to next tick so HomeScreen does not re-render before route push.
+              setTimeout(() => {
+                startSession();
+              }, 0);
             }}
           >
             <Text style={styles.startButtonText}>

@@ -149,8 +149,16 @@ export function NoteInputWithVoice({
           scrollEnabled={multiline}
           onFocus={event => { active.current = true; reveal(wrapper.current); textInputProps.onFocus?.(event); }}
           onBlur={event => { active.current = false; reveal(null); textInputProps.onBlur?.(event); }}
-          onContentSizeChange={event => { setTextHeight(event.nativeEvent.contentSize.height); if (active.current) reveal(wrapper.current); textInputProps.onContentSizeChange?.(event); }}
-          onSelectionChange={event => { if (active.current) reveal(wrapper.current); textInputProps.onSelectionChange?.(event); }}
+          onContentSizeChange={event => {
+            const nextHeight = Math.round(event.nativeEvent.contentSize.height);
+            setTextHeight(prev => {
+              if (Math.abs(prev - nextHeight) < 1) return prev;
+              if (active.current) reveal(wrapper.current);
+              return nextHeight;
+            });
+            textInputProps.onContentSizeChange?.(event);
+          }}
+          onSelectionChange={event => { textInputProps.onSelectionChange?.(event); }}
         />
 
         <Pressable

@@ -35,6 +35,7 @@ export default function LeadDetailsScreen() {
   const [notificationError, setNotificationError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [showWhatsApp, setShowWhatsApp] = useState(false);
+  const navLockRef = useRef(false);
 
   useEffect(() => {
     if (fromNotification !== '1' || !token) return;
@@ -331,6 +332,9 @@ export default function LeadDetailsScreen() {
           disabled={fromNotification === '1' && !cachedLead}
           style={styles.callButton}
           onPress={() => {
+            if (navLockRef.current) return;
+            navLockRef.current = true;
+            setTimeout(() => { navLockRef.current = false; }, 1000);
             router.push({
               pathname: '/dialer',
               params: {
@@ -354,6 +358,9 @@ export default function LeadDetailsScreen() {
           style={styles.outcomeButton}
           disabled={fromNotification === '1' && !cachedLead}
           onPress={() => {
+            if (navLockRef.current) return;
+            navLockRef.current = true;
+            setTimeout(() => { navLockRef.current = false; }, 1000);
             router.push({
               pathname: '/call-outcome',
               params: {

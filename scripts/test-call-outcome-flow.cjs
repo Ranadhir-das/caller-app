@@ -18,6 +18,20 @@ function hooks() {
     useState(initial) { const i = cursor++; if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial;
       return [slots[i], value => { slots[i] = typeof value === 'function' ? value(slots[i]) : value; }]; },
     useRef(value) { const i = cursor++; return slots[i] || (slots[i] = { current: value }); },
+    useMemo(fn, deps) {
+      const i = cursor++; const previous = slots[i];
+      if (!previous || !deps || deps.some((dep, index) => dep !== previous.deps[index])) {
+        slots[i] = { deps, value: fn() };
+      }
+      return slots[i].value;
+    },
+    useCallback(fn, deps) {
+      const i = cursor++; const previous = slots[i];
+      if (!previous || !deps || deps.some((dep, index) => dep !== previous.deps[index])) {
+        slots[i] = { deps, value: fn };
+      }
+      return slots[i].value;
+    },
     useEffect(fn, deps) { const i = cursor++; const previous = slots[i];
       if (!previous || deps.some((dep, index) => dep !== previous.deps[index])) {
         effects.push(() => { previous?.cleanup?.(); const cleanup = fn(); slots[i] = { deps, cleanup }; });
@@ -76,7 +90,7 @@ async function screen(options = {}) {
     '@/context/AppThemeContext': { useAppStyles: () => ({}), useAppTheme: () => ({ colors: {}, mode: 'light' }) },
     '@/context/AuthContext': { useAuth: () => ({ user: { id: 1, username: 'Caller', role: options.role }, token: 'session' }) },
     '@/context/DialerSessionContext': { useDialerSession: () => ({ recordCall() {} }) },
-    '@/context/LeadContext': { useLeads: () => ({ leads: [], refresh: options.refresh || (() => Promise.resolve()),
+    '@/context/LeadContext': { setCallFlowScreenActive() {}, useLeads: () => ({ leads: [], refresh: options.refresh || (() => Promise.resolve()),
       removeResolvedFollowUps() {}, addCallHistory: value => history.push(value), getNextPendingLead: () => undefined, markLeadCompleted: () => {} }) },
     'expo-router': { useLocalSearchParams: () => ({ draft_id: base.id }), router: { replace: value => navigation.push(value) } },
     '@react-native-community/datetimepicker': { __esModule: true, default: 'DateTimePicker' },
@@ -85,9 +99,9 @@ async function screen(options = {}) {
       if (options.request) return options.request(url, args);
       return { id: 21, lead: 7, lead_name: 'Student', phone_number: base.phone, followup: args.body.callback_at ? { scheduled_at: args.body.callback_at, status: 'PENDING' } : null,
         selected_course: args.body.selected_course, expected_admission_year: args.body.expected_admission_year }; } },
-    '@/services/callDrafts': { newCallId: () => base.id, readCallDraft: async () => draft, saveCallDraft: async () => {},
+    '@/services/callDrafts': { newCallId: () => base.id, getCachedCallDraft: () => draft, readCallDraft: async () => draft, saveCallDraft: async () => {},
       patchCallDraft: async (_, __, patch) => { patches.push(patch); if (options.cleanupFailure && patch.savedCallId) throw new Error('Disk full'); draft = { ...draft, ...patch }; },
-      removeCallDraft: async () => { draft = null; } },
+      removeCallDraft: async () => { if (options.cleanupFailure) throw new Error('Disk full'); draft = null; } },
   };
   const component = compile('src/app/call-outcome.tsx', mocks).default;
   const render = () => { h.reset(); const tree = component(); h.flush(); return tree; };

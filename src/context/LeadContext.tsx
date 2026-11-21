@@ -256,6 +256,11 @@ const LeadContext =
 // PROVIDER
 // --------------------------------------------------
 
+let callFlowActiveDepth = 0;
+export function setCallFlowScreenActive(active: boolean) {
+  callFlowActiveDepth = Math.max(0, callFlowActiveDepth + (active ? 1 : -1));
+}
+
 export function LeadProvider({
   children,
 }: {
@@ -282,6 +287,7 @@ export function LeadProvider({
   const refresh = useCallback(() => refreshRef.current(), []);
   const resolvedIds = useRef(new Set<number>());
   const localCompletedRef = useRef<Map<string, { status: LeadStatus; timestamp: number }>>(new Map());
+  const mutationVersionRef = useRef(0);
 
   const markLeadCompleted = useCallback((
     leadId: string,
@@ -290,6 +296,7 @@ export function LeadProvider({
     followUpDate?: string
   ) => {
     if (!leadId) return;
+    mutationVersionRef.current += 1;
     localCompletedRef.current.set(String(leadId), { status, timestamp: Date.now() });
 
     setLeads((currentLeads) =>
@@ -309,6 +316,9 @@ export function LeadProvider({
   useEffect(() => {
     let cancelled = false;
     let inFlight: Promise<void> | null = null;
+    let inFlightVersion = -1;
+    let lastCompletedVersion = -1;
+    let lastCompletedAt = 0;
     let reloadRequested = false;
     resolvedIds.current.clear();
     setDashboardFollowUps([]);
@@ -317,6 +327,8 @@ export function LeadProvider({
     setAvailableLeads([]);
     const performLoad = async () => {
       if (!sessionToken || !isCallerCapable(user)) return;
+      const startVersion = mutationVersionRef.current;
+      inFlightVersion = startVersion;
       setRefreshing(true);
       setRefreshError(null);
       setAvailableError(null);
@@ -338,8 +350,14 @@ export function LeadProvider({
           loadFollowUps(sessionToken, true),
         ]);
         if (cancelled) return;
+        const followUpByLead = new Map<number, DashboardFollowUp>();
+        for (const item of followUpResponse) {
+          if (item.lead != null && !followUpByLead.has(item.lead)) {
+            followUpByLead.set(item.lead, item);
+          }
+        }
         setLeads(leadResponse.map(lead => {
-          const pending = followUpResponse.find(item => item.lead === lead.id);
+          const pending = followUpByLead.get(lead.id);
           const mapped = { ...mapApiLead(lead), followUpDate: pending?.scheduled_at };
           const localUpdate = localCompletedRef.current.get(mapped.id);
           if (localUpdate) {
@@ -368,47 +386,64 @@ export function LeadProvider({
             .filter(item => (item.queue_category ? item.queue_category === 'WEBSITE' : true))
             .map(mapApiAvailableLead)
         );
+        lastCompletedVersion = startVersion;
+        lastCompletedAt = Date.now();
       } catch (error) {
         if (!cancelled) setRefreshError('Could not refresh. Check your connection and try again.');
       } finally { if (!cancelled && !reloadRequested) setRefreshing(false); }
     };
     const loadData = (): Promise<void> => {
-      reloadRequested = true;
-      if (!inFlight) {
-        inFlight = (async () => {
-          do { reloadRequested = false; await performLoad(); }
-          while (reloadRequested && !cancelled);
-        })().finally(() => { inFlight = null; });
+      if (inFlight) {
+        if (mutationVersionRef.current > inFlightVersion) {
+          reloadRequested = true;
+        }
+        return inFlight;
       }
+      if (
+        lastCompletedAt > 0 &&
+        mutationVersionRef.current === lastCompletedVersion &&
+        Date.now() - lastCompletedAt < 2500
+      ) {
+        return Promise.resolve();
+      }
+      inFlight = (async () => {
+        do { reloadRequested = false; await performLoad(); }
+        while (reloadRequested && !cancelled);
+      })().finally(() => { inFlight = null; });
       return inFlight;
     };
     refreshRef.current = loadData;
     void loadData();
     const subscription = AppState.addEventListener('change', state => {
-      if (state === 'active') void loadData();
+      // Do not trigger a 5-endpoint background refresh when returning from the native
+      // Android Phone app directly into /dialer or /call-outcome.
+      if (state === 'active' && callFlowActiveDepth === 0) void loadData();
     });
     return () => { cancelled = true; subscription.remove(); };
   }, [sessionToken, user?.role, user?.capabilities?.caller]);
 
-  const removeResolvedFollowUps = (ids: number[]) => {
+  const removeResolvedFollowUps = useCallback((ids: number[]) => {
+    if (!ids.length) return;
+    mutationVersionRef.current += 1;
     ids.forEach(id => resolvedIds.current.add(id));
     setDashboardFollowUps(items => items.filter(item => !ids.includes(item.id)));
-  };
-  const finishFollowUp = async (id: number) => {
+  }, []);
+  const finishFollowUp = useCallback(async (id: number) => {
     if (!sessionToken) throw new Error('Please sign in again.');
     await completeFollowUp(sessionToken, id);
     removeResolvedFollowUps([id]);
     void refresh();
-  };
+  }, [sessionToken, removeResolvedFollowUps, refresh]);
 
   // ------------------------------------------------
   // UPDATE LEAD
   // ------------------------------------------------
 
-  const updateLead = async (
+  const updateLead = useCallback(async (
     id: string,
     data: UpdateLeadData
   ) => {
+    mutationVersionRef.current += 1;
     localCompletedRef.current.set(String(id), { status: data.status, timestamp: Date.now() });
 
     // ----------------------------------------------
@@ -473,22 +508,23 @@ export function LeadProvider({
         error
       );
     }
-  };
+  }, []);
 
   // ------------------------------------------------
   // ADD CALL HISTORY
   // ------------------------------------------------
 
-  const addCallHistory = (
+  const addCallHistory = useCallback((
     call: CallHistory
   ) => {
+    mutationVersionRef.current += 1;
     setCallHistory(
       (currentHistory) => [
         call,
         ...currentHistory.filter(item => item.id !== call.id),
       ]
     );
-  };
+  }, []);
 
   // ------------------------------------------------
   // GET NEXT PENDING LEAD
@@ -686,6 +722,7 @@ export function LeadProvider({
         ...mapApiLead(response.lead),
         isClaimed: true,
       };
+      mutationVersionRef.current += 1;
       setLeads((prev) => [claimedLead, ...prev.filter((l) => l.id !== claimedLead.id)]);
       setAvailableLeads((prev) => prev.filter((l) => l.id !== leadId));
       return claimedLead;
@@ -741,6 +778,7 @@ export function LeadProvider({
     } catch (error) {
       console.warn('RELEASE CLAIM ERROR:', error);
     } finally {
+      mutationVersionRef.current += 1;
       setLeads((prev) => prev.filter((l) => l.id !== leadId));
       void refreshAvailableLeads();
     }

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Modal,
   Platform,
@@ -14,7 +14,7 @@ import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeCon
 export function IncomingCallBanner() {
   const styles = useAppStyles(createStyles);
   const { colors } = useAppTheme();
-  const [ringingNumber, setRingingNumber] = useState<string | null>(null);
+  const ringingNumberRef = useRef<string | null>(null);
   const [promptNumber, setPromptNumber] = useState<string | null>(null);
 
   useEffect(() => {
@@ -27,12 +27,12 @@ export function IncomingCallBanner() {
           const number = event.phoneNumber?.trim();
           if (event.state === 'RINGING') {
             if (number && number.length >= 7) {
-              setRingingNumber(number);
+              ringingNumberRef.current = number;
             }
           } else if (event.state === 'IDLE') {
-            if (ringingNumber) {
-              setPromptNumber(ringingNumber);
-              setRingingNumber(null);
+            if (ringingNumberRef.current) {
+              setPromptNumber(ringingNumberRef.current);
+              ringingNumberRef.current = null;
             } else if (number && number.length >= 7) {
               setPromptNumber(number);
             }
@@ -47,7 +47,7 @@ export function IncomingCallBanner() {
       // CallstateModule might not be available in Expo Go or non-native builds
       console.warn('Callstate listener could not be registered:', e);
     }
-  }, [ringingNumber]);
+  }, []);
 
   if (!promptNumber) return null;
 

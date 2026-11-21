@@ -11,9 +11,19 @@ import { router, useLocalSearchParams } from 'expo-router';
 
 import { AnimatedBackButton } from '@/components/AnimatedBackButton';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '@/context/AuthContext';
-import { CallDraft, CallPayload, newCallId, readCallDraft, saveCallDraft, patchCallDraft, removeCallDraft } from '@/services/callDrafts';
+import { isCallerCapable } from '@/services/capabilities';
+import {
+  CallDraft,
+  CallPayload,
+  getCachedCallDraft,
+  newCallId,
+  readCallDraft,
+  saveCallDraft,
+  patchCallDraft,
+  removeCallDraft,
+} from '@/services/callDrafts';
 import { buildOutcomePayload, incompleteInterestedPayload } from '@/services/callOutcome';
 import {
   Alert,
@@ -28,7 +38,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { KeyboardAwareContainer } from '@/components/KeyboardAwareContainer';
 import { NoteInputWithVoice } from '@/components/NoteInputWithVoice';
 
-import { useLeads } from '@/context/LeadContext';
+import { setCallFlowScreenActive, useLeads } from '@/context/LeadContext';
 import { apiRequest, ApiError } from '@/services/api';
 
 import { CallHistory, Lead } from '@/types';
@@ -116,47 +126,139 @@ export default function CallOutcomeScreen() {
   const { recordCall } = useDialerSession();
 
   const { user, token } = useAuth();
-  const [draft, setDraft] = useState<CallDraft | null>(null);
-  const [loaded, setLoaded] = useState(false);
+  const initialDraft = useMemo(() => {
+    if (!user || !draft_id) return null;
+    const cached = getCachedCallDraft(user.id, draft_id);
+    if (!cached) return null;
+    const needsCourse =
+      cached.serviceCode !== 'APOSTILLE' &&
+      !cached.savedCallId &&
+      (incompleteInterestedPayload(cached.payload) ||
+        (!cached.payload &&
+          cached.outcome === 'interested' &&
+          !completeInterestedSelection(
+            cached.selectedCourse || '',
+            cached.customCourse || '',
+            cached.admissionYear || ''
+          )));
+    if (needsCourse && cached.payload) {
+      return { ...cached, payload: undefined, outcome: 'interested' };
+    }
+    return cached;
+  }, [user?.id, draft_id]);
+
+  const initialNeedsCourse = Boolean(
+    initialDraft &&
+      initialDraft.serviceCode !== 'APOSTILLE' &&
+      !initialDraft.savedCallId &&
+      (incompleteInterestedPayload(initialDraft.payload) ||
+        (!initialDraft.payload &&
+          initialDraft.outcome === 'interested' &&
+          !completeInterestedSelection(
+            initialDraft.selectedCourse || '',
+            initialDraft.customCourse || '',
+            initialDraft.admissionYear || ''
+          )))
+  );
+
+  const [draft, setDraft] = useState<CallDraft | null>(initialDraft);
+  const [loaded, setLoaded] = useState(Boolean(initialDraft));
   const [draftError, setDraftError] = useState('');
   const saveLock = useRef(false);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dirtyDraftPatchRef = useRef<{ userId: number; draftId: string; patch: Partial<CallDraft> } | null>(null);
   const legacyId = useRef(newCallId());
-  const lead = leads.find((item) => item.id === (draft?.leadId || id));
+  const targetLeadId = draft?.leadId || id;
+  const lead = useMemo(
+    () => leads.find((item) => item.id === targetLeadId),
+    [leads, targetLeadId]
+  );
   const apostille = draft?.serviceCode === 'APOSTILLE';
   const target = draft ? { name: draft.name, phone: draft.phone } : lead;
 
-  const [selectedOutcome, setSelectedOutcome] = useState('');
-  const [notes, setNotes] = useState('');
-  const [selectedCourse, setSelectedCourse] = useState('');
-  const [customCourse, setCustomCourse] = useState('');
-  const [admissionYear, setAdmissionYear] = useState('');
-  const [courseSteps, setCourseSteps] = useState(false);
-  const [whatsappMessage, setWhatsappMessage] = useState('');
-  const [whatsappTemplate, setWhatsappTemplate] = useState<number>();
+  const [selectedOutcome, setSelectedOutcome] = useState(
+    () => initialDraft?.payload?.outcome.toLowerCase() || initialDraft?.outcome || ''
+  );
+  const [notes, setNotes] = useState(
+    () => initialDraft?.payload?.notes ?? initialDraft?.notes ?? ''
+  );
+  const [selectedCourse, setSelectedCourse] = useState(
+    () => initialDraft?.payload?.selected_course || initialDraft?.selectedCourse || ''
+  );
+  const [customCourse, setCustomCourse] = useState(
+    () => initialDraft?.payload?.selected_course_custom || initialDraft?.customCourse || ''
+  );
+  const [admissionYear, setAdmissionYear] = useState(
+    () => String(initialDraft?.payload?.expected_admission_year || initialDraft?.admissionYear || '')
+  );
+  const [courseSteps, setCourseSteps] = useState(initialNeedsCourse);
+  const [whatsappMessage, setWhatsappMessage] = useState(
+    () => initialDraft?.payload?.whatsapp_message || initialDraft?.whatsappMessage || ''
+  );
+  const [whatsappTemplate, setWhatsappTemplate] = useState<number | undefined>(
+    () => initialDraft?.payload?.whatsapp_template || initialDraft?.whatsappTemplate
+  );
 
-  const [saveAsLead, setSaveAsLead] = useState(!draft?.leadId);
-  const [studentName, setStudentName] = useState(draft?.studentName || (draft && draft.name !== draft.phone ? draft.name : '') || '');
-  const [prefCourse, setPrefCourse] = useState(draft?.preferredCourse || 'MBBS');
-  const [prefCustomCourse, setPrefCustomCourse] = useState(draft?.preferredCourseCustom || '');
+  const [saveAsLead, setSaveAsLead] = useState(
+    () => initialDraft ? (initialDraft.createLead ?? !initialDraft.leadId) : !draft?.leadId
+  );
+  const [studentName, setStudentName] = useState(
+    () =>
+      initialDraft?.studentName ||
+      (initialDraft && initialDraft.name !== initialDraft.phone ? initialDraft.name : '') ||
+      ''
+  );
+  const [prefCourse, setPrefCourse] = useState(
+    () => initialDraft?.preferredCourse || initialDraft?.selectedCourse || 'MBBS'
+  );
+  const [prefCustomCourse, setPrefCustomCourse] = useState(
+    () => initialDraft?.preferredCourseCustom || initialDraft?.customCourse || ''
+  );
 
-
-  const isCaller = (user?.role || '').toUpperCase() === 'CALLER';
-  const [followUpDate, setFollowUpDate] = useState<Date | null>(null);
-  const [hasSelectedDate, setHasSelectedDate] = useState(false);
-  const [hasSelectedTime, setHasSelectedTime] = useState(false);
+  const isCaller = isCallerCapable(user);
+  const initialCallbackIso = initialDraft?.payload?.callback_at || initialDraft?.callbackAt;
+  const [followUpDate, setFollowUpDate] = useState<Date | null>(
+    () => (initialCallbackIso ? new Date(initialCallbackIso) : null)
+  );
+  const [hasSelectedDate, setHasSelectedDate] = useState(Boolean(initialCallbackIso));
+  const [hasSelectedTime, setHasSelectedTime] = useState(Boolean(initialCallbackIso));
 
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [showTimePicker, setShowTimePicker] = useState(false);
 
   const [saving, setSaving] = useState(false);
-  const [savedCallId, setSavedCallId] = useState<number>();
+  const [savedCallId, setSavedCallId] = useState<number | undefined>(() => initialDraft?.savedCallId);
   // Optional step after a caller saves Interested: offer "Forward to Counselor".
   const [forwardLeadId, setForwardLeadId] = useState<number | null>(null);
 
   useEffect(() => {
+    setCallFlowScreenActive(true);
+    return () => {
+      setCallFlowScreenActive(false);
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      if (dirtyDraftPatchRef.current) {
+        const pending = dirtyDraftPatchRef.current;
+        dirtyDraftPatchRef.current = null;
+        void patchCallDraft(pending.userId, pending.draftId, pending.patch).catch(console.warn);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    // Fast path: draft was already hydrated synchronously on initial mount from in-memory cache.
+    if (draft && loaded && (!draft_id || draft.id === draft_id)) {
+      const cachedRaw = draft_id ? getCachedCallDraft(user.id, draft_id) : null;
+      if (initialNeedsCourse && cachedRaw?.payload) {
+        void patchCallDraft(user.id, draft.id, { payload: undefined, outcome: 'interested' }).catch(console.warn);
+      }
+      return;
+    }
     let active = true;
     const load = async () => {
-      if (!user) return;
       try {
         let saved = draft_id ? await readCallDraft(user.id, draft_id) : null;
         if (draft_id && !saved) throw new Error('This outcome draft is no longer available. Check call history.');
@@ -208,15 +310,24 @@ export default function CallOutcomeScreen() {
 
   useEffect(() => {
     if (!loaded || !draft || draft.payload || savedCallId || saving) return;
+    const patch: Partial<CallDraft> = {
+      outcome: selectedOutcome, notes, callbackAt: followUpDate?.toISOString(),
+      selectedCourse, customCourse, admissionYear, whatsappMessage, whatsappTemplate,
+      createLead: saveAsLead, studentName, preferredCourse: prefCourse, preferredCourseCustom: prefCustomCourse,
+    };
+    dirtyDraftPatchRef.current = { userId: draft.userId, draftId: draft.id, patch };
     // Coalesce typing; do not queue an AsyncStorage write for every keystroke.
     const timer = setTimeout(() => {
-      void patchCallDraft(draft.userId, draft.id, {
-        outcome: selectedOutcome, notes, callbackAt: followUpDate?.toISOString(),
-        selectedCourse, customCourse, admissionYear, whatsappMessage, whatsappTemplate,
-        createLead: saveAsLead, studentName, preferredCourse: prefCourse, preferredCourseCustom: prefCustomCourse,
-      }).catch(error => { setDraftError('Unable to save edits on this device. Keep this screen open and retry Save.'); console.warn(error); });
+      debounceTimerRef.current = null;
+      dirtyDraftPatchRef.current = null;
+      void patchCallDraft(draft.userId, draft.id, patch)
+        .catch(error => { setDraftError('Unable to save edits on this device. Keep this screen open and retry Save.'); console.warn(error); });
     }, 300);
-    return () => clearTimeout(timer);
+    debounceTimerRef.current = timer;
+    return () => {
+      clearTimeout(timer);
+      debounceTimerRef.current = null;
+    };
   }, [loaded, selectedOutcome, notes, followUpDate, selectedCourse, customCourse, admissionYear, whatsappMessage, whatsappTemplate, saveAsLead, studentName, prefCourse, prefCustomCourse, draft?.payload, savedCallId, saving]);
 
   if (!loaded || !target || !draft) {
@@ -351,6 +462,11 @@ export default function CallOutcomeScreen() {
       return;
     }
     if (!token) { Alert.alert('Session required', 'Please sign in again. Your draft is kept on this device.'); return; }
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    dirtyDraftPatchRef.current = null;
     saveLock.current = true;
     setSaving(true);
     setDraftError('');
@@ -429,9 +545,13 @@ export default function CallOutcomeScreen() {
     } catch (error) { console.warn('Outcome saved; local display update pending', error); }
 
     // Retain existing recording metadata/files for later explicit use. No upload is queued.
-    void patchCallDraft(draft.userId, draft.id, { savedCallId: saved.id })
-      .then(() => draft.recordingPath ? undefined : removeCallDraft(draft.userId, draft.id))
-      .catch(error => console.warn('Outcome saved; local draft cleanup pending', error));
+    if (draft.recordingPath) {
+      void patchCallDraft(draft.userId, draft.id, { savedCallId: saved.id })
+        .catch(error => console.warn('Outcome saved; local draft update pending', error));
+    } else {
+      void removeCallDraft(draft.userId, draft.id)
+        .catch(error => console.warn('Outcome saved; local draft cleanup pending', error));
+    }
     void refresh().catch(error => console.warn('Outcome saved; refresh pending', error));
 
     // Forwarding is an optional extra step; it never alters the saved outcome, course, year or points.

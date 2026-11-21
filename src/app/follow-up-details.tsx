@@ -32,6 +32,7 @@ export default function FollowUpDetailsScreen() {
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const saveLock = useRef(false);
+  const callNavLock = useRef(false);
   useEffect(() => {
     let active = true;
     if (token) void loadFollowUps(token).then(items => {
@@ -79,6 +80,9 @@ export default function FollowUpDetailsScreen() {
     : 'No date';
 
   const handleCall = () => {
+    if (callNavLock.current) return;
+    callNavLock.current = true;
+    setTimeout(() => { callNavLock.current = false; }, 1000);
     router.push({
       pathname: lead.id ? '/dialer' : '/direct-dialer',
       params: lead.id ? { id: lead.id } : { phone_number: lead.phone },

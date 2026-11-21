@@ -16,7 +16,10 @@ type ApiOptions = {
   token?: string;
   signal?: AbortSignal;
   suppressErrorLog?: boolean;
+  timeoutMs?: number;
 };
+
+const DEFAULT_API_TIMEOUT_MS = 20_000;
 
 export class ApiError extends Error {
   constructor(message: string, public status: number, public details?: unknown) { super(message); this.name = 'ApiError'; }
@@ -95,16 +98,50 @@ export async function apiRequest<T>(
     Object.assign(headers, apiAuthHeaders(token));
   }
 
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-    method,
-    headers,
-    signal: options.signal,
-    body: body !== undefined ? (typeof body === "string" ? body : JSON.stringify(body)) : undefined,
-  }).catch(() => {
-    throw new Error(
-      `Cannot reach Vaani at ${API_BASE_URL}. Check that the server is running and your device is on the same network.`
-    );
-  });
+  const timeoutMs = options.timeoutMs ?? DEFAULT_API_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  if (options.signal) {
+    if (options.signal.aborted) {
+      controller.abort();
+    } else {
+      options.signal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+  const timer =
+    timeoutMs > 0
+      ? setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : null;
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${endpoint}`, {
+      method,
+      headers,
+      signal: controller.signal,
+      body: body !== undefined ? (typeof body === "string" ? body : JSON.stringify(body)) : undefined,
+    }).catch((err) => {
+      if (timedOut) {
+        throw new ApiError(
+          "Request timed out. Please check your connection and try again.",
+          408
+        );
+      }
+      if (options.signal?.aborted) {
+        throw err;
+      }
+      throw new Error(
+        `Cannot reach Vaani at ${API_BASE_URL}. Check that the server is running and your device is on the same network.`
+      );
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (options.signal) options.signal.removeEventListener("abort", onExternalAbort);
+  }
 
   let data: any = null;
 

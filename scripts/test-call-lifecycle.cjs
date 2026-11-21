@@ -56,14 +56,14 @@ function dialerHarness(markCallStarted, options = {}) {
   const modules = {
     '@/context/AppThemeContext': {useAppStyles: () => ({})},
     '@/context/DialerSessionContext': {useDialerSession: () => ({})},
-    '@/context/LeadContext': {useLeads: () => ({leads: [{id:'1', name:'Test', phone:'123456789', isClaimed:true}],
+    '@/context/LeadContext': {setCallFlowScreenActive() {}, useLeads: () => ({leads: [{id:'1', name:'Test', phone:'123456789', isClaimed:true}],
       markCallStarted, releaseClaim: async () => {releaseCount++;}})},
     '@/context/AuthContext': {useAuth: () => ({user:{id:1}})},
     '@/services/callLifecycle': {acknowledgeCallStarted: ack},
-    '@/services/callDrafts': {newCallId: () => 'draft', patchCallDraft: async () => {}, saveCallDraft: async () => {}},
+    '@/services/callDrafts': {getCachedCallDraft: () => null, newCallId: () => 'draft', patchCallDraft: async () => {}, saveCallDraft: async () => {}},
     '@/services/recordingPolicy': {AUTO_CALL_RECORDING_ENABLED: false},
     'expo-router': {router:{replace: route => routes.push(route)}, useLocalSearchParams: () => ({id:'1', isClaimed:'1'})},
-    react: {useEffect: f => effects.push(f), useState: v => [v, () => {}], useRef: v => ({current:v})},
+    react: {useCallback: f => f, useEffect: f => effects.push(f), useMemo: f => f(), useState: v => [v, () => {}], useRef: v => ({current:v})},
     'react/jsx-runtime': {jsx: () => null, jsxs: () => null},
     'react-native': {AppState: appStateObj, StyleSheet:{create:x=>x}, Alert:{alert() {} }},
     '../../modules/callstate/src/CallstateModule': {__esModule:true, default:native},
@@ -77,7 +77,8 @@ function dialerHarness(markCallStarted, options = {}) {
   vm.runInNewContext(compiled,env);
   env.exports.ActiveDialer();
   effects[0]();
-  if (effects[2]) effects[2]();
+  if (effects[1]) effects[1]();
+  if (effects[3]) effects[3]();
   return {
     event: state => { currentPhoneState = state; listener({state}); },
     setPhoneState: state => { currentPhoneState = state; },

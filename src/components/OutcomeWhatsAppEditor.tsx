@@ -2,7 +2,13 @@ import { useEffect, useState } from 'react';
 import { Alert, View, Text, TextInput, Pressable, StyleSheet } from 'react-native';
 import { useAuth } from '@/context/AuthContext';
 import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeContext';
-import { listWhatsAppTemplates, saveWhatsAppTemplate, deleteWhatsAppTemplate, type WhatsAppTemplate } from '@/services/whatsapp';
+import {
+  getCachedWhatsAppTemplates,
+  listWhatsAppTemplates,
+  saveWhatsAppTemplate,
+  deleteWhatsAppTemplate,
+  type WhatsAppTemplate,
+} from '@/services/whatsapp';
 import { renderWhatsAppTemplate } from '@/services/courses';
 import { NoteInputWithVoice } from '@/components/NoteInputWithVoice';
 
@@ -11,16 +17,23 @@ type Props = { message: string; templateId?: number; disabled: boolean; values: 
 export function OutcomeWhatsAppEditor({ message, templateId, disabled, values, onChange }: Props) {
   const { token, user } = useAuth();
   const styles = useAppStyles(makeStyles);
-  const { colors, mode } = useAppTheme();
-  const [templates, setTemplates] = useState<WhatsAppTemplate[]>([]);
+  const { colors } = useAppTheme();
+  const [templates, setTemplates] = useState<WhatsAppTemplate[]>(() => getCachedWhatsAppTemplates(token) ?? []);
   const [expanded, setExpanded] = useState(!!message);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [editing, setEditing] = useState<WhatsAppTemplate | null | undefined>();
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
-  const reload = async () => { if (token) setTemplates(await listWhatsAppTemplates(token)); };
-  useEffect(() => { let active = true; if (token) listWhatsAppTemplates(token).then(data => { if (active) setTemplates(data); }).catch(() => { if (active) setError('Templates could not load. You can still write a custom message.'); }); return () => { active = false; }; }, [token]);
+  const reload = async () => { if (token) setTemplates(await listWhatsAppTemplates(token, { force: true })); };
+  useEffect(() => {
+    if (!expanded || !token) return;
+    let active = true;
+    listWhatsAppTemplates(token)
+      .then(data => { if (active) setTemplates(data); })
+      .catch(() => { if (active) setError('Templates could not load. You can still write a custom message.'); });
+    return () => { active = false; };
+  }, [expanded, token]);
   const run = async (action: () => Promise<void>) => { if (busy || disabled) return; setBusy(true); setError(''); try { await action(); } catch (e) { setError(e instanceof Error ? e.message : 'Please try again.'); } finally { setBusy(false); } };
   const selected = templates.find(t => t.id === templateId);
   return <View style={styles.card}>

@@ -5,6 +5,10 @@ const vm = require('node:vm');
 const ts = require('typescript');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const jsx = { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
+const phoneMaskExports = {};
+vm.runInNewContext(ts.transpileModule(fs.readFileSync(`${__dirname}/../src/utils/phoneMask.ts`, 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText, { exports: phoneMaskExports });
 function harness(file, overrides = {}) {
   let cursor = 0; const slots = [], effects = [], alerts = [], navigation = [];
   const hooks = {
@@ -27,6 +31,7 @@ function harness(file, overrides = {}) {
     '@/context/AppThemeContext': { useAppStyles: () => ({}), useAppTheme: () => ({ colors: {} }) },
     '@/context/LeadContext': { useLeads: () => ({ leads: [{ id: '9', phone: '9876543210', name: 'Existing' }] }) },
     '@/services/callDrafts': { listCallDrafts: async () => [] }, '@/services/recordingUploads': {},
+    '@/utils/phoneMask': phoneMaskExports,
     ...overrides,
   };
   const exports = {};

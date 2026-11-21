@@ -2,11 +2,11 @@ import { AUTO_CALL_RECORDING_ENABLED } from '@/services/recordingPolicy';
 import { acknowledgeCallStarted } from '@/services/callLifecycle';
 import { useAppStyles, type AppColors } from '@/context/AppThemeContext';
 import { useDialerSession } from '@/context/DialerSessionContext';
-import { useLeads } from '@/context/LeadContext';
+import { setCallFlowScreenActive, useLeads } from '@/context/LeadContext';
 import { useAuth } from '@/context/AuthContext';
-import { newCallId, saveCallDraft, patchCallDraft } from '@/services/callDrafts';
+import { getCachedCallDraft, newCallId, saveCallDraft, patchCallDraft } from '@/services/callDrafts';
 import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   AppState,
@@ -56,9 +56,13 @@ function ActiveDialer() {
 
   const direct = params.direct === '1';
   // Display target only; external numbers never create a Lead.
-  const currentLead = direct
-    ? (params.phone_number ? { id: params.id || '', name: params.name || params.phone_number, phone: params.phone_number } : undefined)
-    : leads.find((lead) => lead.id === params.id) ?? leads.find((lead) => lead.status === 'pending');
+  const currentLead = useMemo(
+    () =>
+      direct
+        ? (params.phone_number ? { id: params.id || '', name: params.name || params.phone_number, phone: params.phone_number } : undefined)
+        : leads.find((lead) => lead.id === params.id) ?? leads.find((lead) => lead.status === 'pending'),
+    [direct, params.phone_number, params.id, params.name, leads]
+  );
 
   const isClaimedWebsiteLead = params.isClaimed === '1' || Boolean(currentLead && 'isClaimed' in currentLead && currentLead.isClaimed);
 
@@ -110,6 +114,10 @@ function ActiveDialer() {
   const requestedRef = useRef(false);
   const recordingArmedRef = useRef(false);
   const draftIdRef = useRef(newCallId());
+  const draftPreSavedRef = useRef(false);
+  const permissionGrantedCacheRef = useRef(false);
+  const remainingCountdownSecondsRef = useRef(3);
+  const countdownDeadlineRef = useRef<number | null>(null);
   const claimReleasedRef = useRef(false);
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const acknowledgementStartedRef = useRef(false);
@@ -186,7 +194,9 @@ function ActiveDialer() {
       callAttemptStateRef.current = 'CANCELLED';
       pendingIdleRef.current = false;
       navigatingRef.current = true;
-      void CallstateModule.stopRecording().catch(console.warn);
+      if (AUTO_CALL_RECORDING_ENABLED || recordingArmedRef.current) {
+        void CallstateModule.stopRecording().catch(console.warn);
+      }
 
       if (isClaimedWebsiteLead) {
         console.log('DIALER: Releasing temporary claim');
@@ -262,12 +272,34 @@ function ActiveDialer() {
     }
     try {
       if (!user) throw new Error('Please sign in to save the call.');
-      await patchCallDraft(user.id, draftIdRef.current, {
-        startedAt: callStartedAtRef.current || undefined,
-        endedAt: callEndedAtRef.current || new Date().toISOString(),
-        durationSeconds: callDurationSecondsRef.current,
-        recordingPath,
-      });
+      const endedIso = callEndedAtRef.current || new Date().toISOString();
+      callEndedAtRef.current = endedIso;
+      if (!getCachedCallDraft(user.id, draftIdRef.current)) {
+        await saveCallDraft({
+          id: draftIdRef.current,
+          userId: user.id,
+          phone: currentLead.phone,
+          name: currentLead.name,
+          leadId: currentLead.id || undefined,
+          direct,
+          serviceCode: params.service_code || ('serviceCode' in currentLead ? currentLead.serviceCode : undefined),
+          startedAt: callStartedAtRef.current || undefined,
+          endedAt: endedIso,
+          durationSeconds: callDurationSecondsRef.current,
+          recordingPath,
+        });
+      } else {
+        // Updates in-memory draft cache synchronously so CallOutcomeScreen mounts in 0ms,
+        // while persisting to AsyncStorage via the serialized write queue.
+        void patchCallDraft(user.id, draftIdRef.current, {
+          startedAt: callStartedAtRef.current || undefined,
+          endedAt: endedIso,
+          durationSeconds: callDurationSecondsRef.current,
+          recordingPath,
+        }).catch(error => {
+          console.warn('DIALER: Background draft patch warning:', error);
+        });
+      }
     } catch (error) {
       navigatingRef.current = false;
       outcomeAlreadyOpenedRef.current = false;
@@ -295,6 +327,13 @@ function ActiveDialer() {
       },
     });
   };
+
+  useEffect(() => {
+    setCallFlowScreenActive(true);
+    return () => {
+      setCallFlowScreenActive(false);
+    };
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -452,14 +491,16 @@ function ActiveDialer() {
     return () => {
       mountedRef.current = false;
       if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
-      void CallstateModule.stopRecording().then((path) => {
-        console.log('CALL_RECORDING: cleanup path:', path);
-        // Unexpected navigation must not orphan a successfully closed recording.
-        // Normal outcome navigation already persisted it before replacing this screen.
-        if (path && user && recordingArmedRef.current && !navigatingRef.current) {
-          return patchCallDraft(user.id, draftIdRef.current, { recordingPath: path });
-        }
-      }).catch((error) => console.warn('CALL_RECORDING: cleanup error:', error));
+      if (AUTO_CALL_RECORDING_ENABLED || recordingArmedRef.current) {
+        void CallstateModule.stopRecording().then((path) => {
+          console.log('CALL_RECORDING: cleanup path:', path);
+          // Unexpected navigation must not orphan a successfully closed recording.
+          // Normal outcome navigation already persisted it before replacing this screen.
+          if (path && user && recordingArmedRef.current && !navigatingRef.current) {
+            return patchCallDraft(user.id, draftIdRef.current, { recordingPath: path });
+          }
+        }).catch((error) => console.warn('CALL_RECORDING: cleanup error:', error));
+      }
       console.log(
         'DIALER: Removing call-state listener'
       );
@@ -615,7 +656,7 @@ function ActiveDialer() {
                       console.log('DIALER: Opening call outcome');
                       openCallOutcome();
                     }
-                  }, 300);
+                  }, 50);
                 } else if (
                   requestedRef.current &&
                   !navigatingRef.current
@@ -642,26 +683,53 @@ function ActiveDialer() {
   }, []);
 
   // --------------------------------------------------
-  // COUNTDOWN
+  // COUNTDOWN (3 SECONDS, MONOTONIC DEADLINE)
   // --------------------------------------------------
 
   useEffect(() => {
-    if (!currentLead) {
+    remainingCountdownSecondsRef.current = 3;
+    draftPreSavedRef.current = false;
+  }, [currentLead?.id]);
+
+  useEffect(() => {
+    if (!currentLead || callStarted || isPaused) {
       return;
     }
 
-    if (callStarted) {
-      return;
+    // Pre-save the call draft and pre-check permissions during the 3-second countdown
+    // so that when the countdown reaches 0, CallstateModule.startCall launches immediately.
+    if (user && !draftPreSavedRef.current) {
+      draftPreSavedRef.current = true;
+      void saveCallDraft({
+        id: draftIdRef.current,
+        userId: user.id,
+        phone: currentLead.phone,
+        name: currentLead.name,
+        leadId: currentLead.id || undefined,
+        direct,
+        serviceCode: params.service_code || ('serviceCode' in currentLead ? currentLead.serviceCode : undefined),
+      }).catch(err => {
+        draftPreSavedRef.current = false;
+        console.warn('DIALER: Pre-save call draft warning:', err);
+      });
     }
 
-    if (isPaused) {
-      return;
+    if (!permissionGrantedCacheRef.current) {
+      void Promise.all([
+        PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.CALL_PHONE),
+        PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE),
+      ])
+        .then(([hasCall, hasPhoneState]) => {
+          if (hasCall && hasPhoneState) {
+            permissionGrantedCacheRef.current = true;
+          }
+        })
+        .catch(() => {});
     }
 
-    // Reset countdown whenever a new student starts.
-    setCountdown(3);
+    const initialSeconds = Math.max(1, Math.min(3, remainingCountdownSecondsRef.current || 3));
+    setCountdown(initialSeconds);
 
-    // Prevent duplicate interval.
     if (countdownRef.current) {
       clearInterval(countdownRef.current);
       countdownRef.current = null;
@@ -672,27 +740,35 @@ function ActiveDialer() {
       currentLead.name
     );
 
+    const deadline = Date.now() + initialSeconds * 1000;
+    countdownDeadlineRef.current = deadline;
+    let lastLogged = initialSeconds;
+
     countdownRef.current = setInterval(() => {
-      setCountdown((previous) => {
-        console.log(
-          'DIALER COUNTDOWN:',
-          previous
-        );
+      const remainingMs = Math.max(0, deadline - Date.now());
+      const nextSeconds = Math.ceil(remainingMs / 1000);
+      remainingCountdownSecondsRef.current = nextSeconds;
 
-        if (previous <= 1) {
-          if (countdownRef.current) {
-            clearInterval(countdownRef.current);
-            countdownRef.current = null;
-          }
+      if (nextSeconds !== lastLogged && nextSeconds > 0) {
+        lastLogged = nextSeconds;
+        console.log('DIALER COUNTDOWN:', nextSeconds);
+      }
 
-          startCall();
-
-          return 0;
+      if (remainingMs <= 0) {
+        if (countdownRef.current) {
+          clearInterval(countdownRef.current);
+          countdownRef.current = null;
         }
+        countdownDeadlineRef.current = null;
+        remainingCountdownSecondsRef.current = 0;
+        console.log('DIALER COUNTDOWN:', 0);
+        setCountdown(0);
+        void startCall();
+        return;
+      }
 
-        return previous - 1;
-      });
-    }, 1000);
+      setCountdown((previous) => (previous !== nextSeconds ? nextSeconds : previous));
+    }, 100);
 
     return () => {
       if (countdownRef.current) {
@@ -712,7 +788,19 @@ function ActiveDialer() {
 
   const requestCallPermission =
     async () => {
+      if (permissionGrantedCacheRef.current) {
+        return true;
+      }
       try {
+        const [alreadyCall, alreadyState] = await Promise.all([
+          PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.CALL_PHONE),
+          PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.READ_PHONE_STATE),
+        ]);
+        if (alreadyCall && alreadyState) {
+          permissionGrantedCacheRef.current = true;
+          return true;
+        }
+
         const result =
           await PermissionsAndroid.requestMultiple(
             [
@@ -743,10 +831,11 @@ function ActiveDialer() {
           ] ===
           PermissionsAndroid.RESULTS.GRANTED;
 
-        return (
-          callPermission &&
-          phoneStatePermission
-        );
+        const granted = callPermission && phoneStatePermission;
+        if (granted) {
+          permissionGrantedCacheRef.current = true;
+        }
+        return granted;
       } catch (error) {
         console.error(
           'PHONE PERMISSION ERROR:',
@@ -819,7 +908,9 @@ function ActiveDialer() {
 
     if (!mountedRef.current) {
       callRequestPendingRef.current = false;
-      void CallstateModule.stopRecording().catch(console.warn);
+      if (AUTO_CALL_RECORDING_ENABLED || recordingArmedRef.current) {
+        void CallstateModule.stopRecording().catch(console.warn);
+      }
       return;
     }
 
@@ -854,11 +945,13 @@ function ActiveDialer() {
 
     try {
       if (!user) throw new Error('Please sign in before calling.');
-      await saveCallDraft({
-        id: draftIdRef.current, userId: user.id, phone: currentLead.phone,
-        name: currentLead.name, leadId: currentLead.id || undefined, direct,
-        serviceCode: params.service_code || ('serviceCode' in currentLead ? currentLead.serviceCode : undefined),
-      });
+      if (!getCachedCallDraft(user.id, draftIdRef.current)) {
+        await saveCallDraft({
+          id: draftIdRef.current, userId: user.id, phone: currentLead.phone,
+          name: currentLead.name, leadId: currentLead.id || undefined, direct,
+          serviceCode: params.service_code || ('serviceCode' in currentLead ? currentLead.serviceCode : undefined),
+        });
+      }
       if (!mountedRef.current) return;
       // Retry monitoring after the first permission grant.
       CallstateModule.startMonitoring();
@@ -889,7 +982,9 @@ function ActiveDialer() {
         clearTimeout(idleTimerRef.current);
         idleTimerRef.current = null;
       }
-      void CallstateModule.stopRecording().catch(console.warn);
+      if (AUTO_CALL_RECORDING_ENABLED || recordingArmedRef.current) {
+        void CallstateModule.stopRecording().catch(console.warn);
+      }
 
       setCallStarted(false);
       setCallRequested(false);
@@ -914,6 +1009,11 @@ function ActiveDialer() {
   // --------------------------------------------------
 
   const pauseCountdown = () => {
+    if (countdownDeadlineRef.current != null) {
+      const rem = Math.max(1, Math.min(3, Math.ceil((countdownDeadlineRef.current - Date.now()) / 1000)));
+      remainingCountdownSecondsRef.current = rem;
+      countdownDeadlineRef.current = null;
+    }
     if (countdownRef.current) {
       clearInterval(
         countdownRef.current
@@ -932,6 +1032,7 @@ function ActiveDialer() {
   // --------------------------------------------------
 
   const resumeCountdown = () => {
+    remainingCountdownSecondsRef.current = 3;
     setCountdown(3);
 
     setIsPaused(false);
