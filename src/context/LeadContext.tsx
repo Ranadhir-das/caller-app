@@ -1,5 +1,5 @@
 import { loadFollowUps, completeFollowUp, DashboardFollowUp } from '@/services/followUps';
-import type { InterestedDetails } from '@/types';
+import type { CounselorProgressSummary, InterestedDetails } from '@/types';
 import React, {
   createContext,
   useContext,
@@ -46,6 +46,7 @@ type UpdateLeadData = {
 export type ApiLead = {
   service_code?: string;
   preferred_course?: string | null; preferred_course_custom?: string; interested_details?: InterestedDetails | null;
+  counselor_progress?: CounselorProgressSummary | null;
   batch_id?: number | null;
   batch_name?: string;
   id: number;
@@ -136,6 +137,7 @@ export function mapApiLead(
 ): Lead {
   return {
     preferredCourse: lead.preferred_course, preferredCourseCustom: lead.preferred_course_custom, interestedDetails: lead.interested_details,
+    counselorProgress: lead.counselor_progress ?? null,
     id: String(lead.id),
     batchId: lead.batch_id,
     serviceCode: lead.service_code,

@@ -6,11 +6,22 @@ import { apiRequest } from '@/services/api';
 import {
   type AttendanceRequestItem,
   type CreateAttendanceRequestPayload,
+  type EmployeeAttendanceOverview,
+  type EmployeeAttendanceSummaryBucket,
+  type EmployeeMonthAttendanceSummary,
+  type EmployeeShiftDayRecord,
   submitAttendanceRequest as submitRequestApi,
   cancelAttendanceRequest as cancelRequestApi,
 } from '@/services/employee';
 
-export type { AttendanceRequestItem, CreateAttendanceRequestPayload };
+export type {
+  AttendanceRequestItem,
+  CreateAttendanceRequestPayload,
+  EmployeeAttendanceOverview,
+  EmployeeAttendanceSummaryBucket,
+  EmployeeMonthAttendanceSummary,
+  EmployeeShiftDayRecord,
+};
 
 export type ProjectReportItem = {
   entry_id?: string;
@@ -29,7 +40,8 @@ export type Workspace = {
   role?: string;
   role_label: string;
   date: string;
-  attendance: { id: number; date: string; checked_in: string | null; checked_out: string | null }[];
+  attendance: EmployeeShiftDayRecord[];
+  attendance_overview?: EmployeeAttendanceOverview;
   attendance_requests?: AttendanceRequestItem[];
   leaves: { id: number; start_date: string; end_date: string; reason: string; status: string; review_note: string }[];
   projects: { id: number; title: string; description: string; due_date: string | null; status: string }[];

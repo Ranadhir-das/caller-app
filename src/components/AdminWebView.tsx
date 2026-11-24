@@ -361,11 +361,65 @@ export const AdminWebView = forwardRef<AdminWebViewHandle, AdminWebViewProps>(
           white-space: nowrap !important;
         }
 
-        /* --- 7. Notice Compose Panel --- */
+        /* --- 7. Notice Compose Panel & Notice Stream Cards --- */
         #new-notice-dialog, .notice-compose-panel {
           padding: 14px !important;
           border-radius: 12px !important;
           margin-bottom: 16px !important;
+        }
+        .notice-card {
+          max-width: 100% !important;
+          width: 100% !important;
+          box-sizing: border-box !important;
+          overflow: hidden !important;
+        }
+        .notice-card .panel-heading {
+          display: flex !important;
+          flex-direction: column !important;
+          align-items: stretch !important;
+          padding: 14px 16px 10px !important;
+          gap: 10px !important;
+          width: 100% !important;
+          box-sizing: border-box !important;
+        }
+        .notice-title-group {
+          width: 100% !important;
+          min-width: 0 !important;
+          max-width: 100% !important;
+        }
+        .notice-title-group h2 {
+          display: block !important;
+          font-size: 16px !important;
+          line-height: 1.4 !important;
+          font-weight: 700 !important;
+          white-space: normal !important;
+          overflow-wrap: anywhere !important;
+          word-break: break-word !important;
+          margin: 0 0 4px 0 !important;
+        }
+        .notice-actions {
+          width: 100% !important;
+          max-width: 100% !important;
+          display: flex !important;
+          flex-wrap: wrap !important;
+          justify-content: space-between !important;
+          align-items: center !important;
+          gap: 8px !important;
+        }
+        .notice-audience-badge {
+          max-width: calc(100% - 38px) !important;
+          white-space: normal !important;
+          overflow-wrap: anywhere !important;
+          word-break: break-word !important;
+          line-height: 1.35 !important;
+        }
+        .notice-body {
+          padding: 0 16px 16px !important;
+          white-space: pre-line !important;
+          overflow-wrap: anywhere !important;
+        }
+        .notice-attachments {
+          padding: 12px 16px 14px !important;
         }
         .form-grid {
           display: flex !important;

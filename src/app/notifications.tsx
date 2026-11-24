@@ -107,7 +107,7 @@ export default function NotificationsScreen() {
         <Text style={styles.title}>Notifications</Text>
       </View>
       <View style={styles.toolbar}>
-        <Text style={styles.subtitle}>Lead, follow-up, team chat and notice updates</Text>
+        <Text style={styles.subtitle}>Lead, follow-up, shift, work report, chat and notice updates</Text>
         <Pressable accessibilityRole="button" disabled={busy || loading} onPress={() => void act()}>
           <Text style={[styles.action, (busy || loading) && styles.dim]}>Mark all as read</Text>
         </Pressable>

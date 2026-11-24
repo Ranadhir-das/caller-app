@@ -29,6 +29,15 @@ export function websiteLeadNotificationTarget(
   if (payload.type === 'NOTICE' && positiveId(payload.notice_id)) {
     return { pathname: '/notices' as const, params: { noticeId: String(payload.notice_id) } };
   }
+  if (
+    payload.type === 'WORK_REPORT_REMINDER' ||
+    (payload.type === 'ATTENDANCE_REMINDER' && payload.reminder_type === 'WORK_REPORT')
+  ) {
+    return { pathname: '/employee/work' as const, params: {} };
+  }
+  if (payload.type === 'ATTENDANCE_REMINDER') {
+    return { pathname: '/employee/attendance' as const, params: {} };
+  }
   if (authenticatedCounselor && payload.type === 'COUNSELOR_LEAD_FORWARDED' && positiveId(payload.lead_id)) {
     return { pathname: '/counselor-lead' as const, params: { id: String(payload.lead_id) } };
   }

@@ -1,7 +1,7 @@
 import { courseLabel } from '@/services/courses';
-import { useAppStyles, type AppColors } from '@/context/AppThemeContext';
-import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeContext';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { apiRequest, ApiError } from '@/services/api';
 import {
@@ -18,12 +18,20 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AnimatedBackButton } from '@/components/AnimatedBackButton';
 import { WhatsAppModal } from '@/components/WhatsAppModal';
 import { ForwardCounselorModal } from '@/components/ForwardCounselorModal';
-import { counselorApi, COUNSELOR_TEAL, type LeadCounselorState } from '@/services/counselor';
+import {
+  counselorApi,
+  COUNSELOR_TEAL,
+  formatContactTime,
+  formatDuration,
+  type LeadCounselorState,
+} from '@/services/counselor';
+import { relativeDate } from '@/components/counselor/ui';
 
 import { useLeads, mapApiLead, type ApiLead } from '@/context/LeadContext';
 import { Lead } from '@/types';
 
 export default function LeadDetailsScreen() {
+  const { colors, mode } = useAppTheme();
   const styles = useAppStyles(createStyles);
   const { id, fromNotification } = useLocalSearchParams<{ id: string; fromNotification?: string }>();
   const { leads, refresh } = useLeads();
@@ -64,14 +72,29 @@ export default function LeadDetailsScreen() {
   const [counselorState, setCounselorState] = useState<LeadCounselorState | null>(null);
   const [counselorReload, setCounselorReload] = useState(0);
   const leadStatus = lead?.status;
-  useEffect(() => {
-    if (!token || !id || leadStatus !== 'interested') { setCounselorState(null); return; }
+  const hasLead = Boolean(lead);
+
+  const loadCounselorState = useCallback(() => {
+    if (!token || !id || !hasLead) {
+      setCounselorState(null);
+      return () => {};
+    }
     let active = true;
     counselorApi.leadState(token, id)
       .then(result => { if (active) setCounselorState(result); })
       .catch(() => { if (active) setCounselorState(null); });
     return () => { active = false; };
-  }, [token, id, leadStatus, counselorReload]);
+  }, [token, id, hasLead]);
+
+  useEffect(() => {
+    return loadCounselorState();
+  }, [loadCounselorState, leadStatus, counselorReload]);
+
+  useFocusEffect(
+    useCallback(() => {
+      return loadCounselorState();
+    }, [loadCounselorState])
+  );
 
   const getStatusLabel = (status: Lead['status']) => {
     switch (status) {
@@ -295,6 +318,194 @@ export default function LeadDetailsScreen() {
             {lead.notes || 'No notes added yet.'}
           </Text>
         </View>
+
+        {/* Counselling Progress & Given Notes (Visible to Assigned Caller) */}
+        {counselorState && (
+          Boolean(counselorState.assignment) ||
+          (counselorState.counselor_notes && counselorState.counselor_notes.length > 0) ||
+          (counselorState.admission_requests && counselorState.admission_requests.length > 0)
+        ) ? (
+          <>
+            <Text style={styles.sectionTitle}>
+              Counselling Progress &amp; Notes
+            </Text>
+
+            <View style={styles.counselorProgressCard}>
+              <View style={styles.counselorHeaderRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.counselorEyebrow}>ASSIGNED COUNSELOR</Text>
+                  <Text style={styles.counselorNameText}>
+                    {counselorState.assignment?.counselor_name ||
+                      counselorState.counselor_notes?.[0]?.counselor_name ||
+                      'Counselor'}
+                  </Text>
+                  {counselorState.assignment?.forwarded_at ? (
+                    <Text style={styles.counselorMetaText}>
+                      Forwarded {relativeDate(counselorState.assignment.forwarded_at)}
+                    </Text>
+                  ) : null}
+                </View>
+
+                <View
+                  style={[
+                    styles.counselorStatusPill,
+                    counselorState.counselor_contact_status === 'CONTACTED'
+                      ? { backgroundColor: mode === 'dark' ? '#0B2A27' : '#E6F4F1', borderColor: COUNSELOR_TEAL }
+                      : counselorState.counselor_contact_status === 'CONTACTED_BY_MESSAGE'
+                      ? { backgroundColor: mode === 'dark' ? '#1E1B4B' : '#EEF2FF', borderColor: '#6366F1' }
+                      : { backgroundColor: colors.warningSoft, borderColor: colors.warning },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.counselorStatusPillText,
+                      counselorState.counselor_contact_status === 'CONTACTED'
+                        ? { color: COUNSELOR_TEAL }
+                        : counselorState.counselor_contact_status === 'CONTACTED_BY_MESSAGE'
+                        ? { color: '#6366F1' }
+                        : { color: colors.warning },
+                    ]}
+                  >
+                    {counselorState.counselor_contact_status_display ||
+                      (counselorState.counselor_contact_status === 'CONTACTED'
+                        ? 'Contacted by Call'
+                        : counselorState.counselor_contact_status === 'CONTACTED_BY_MESSAGE'
+                        ? 'Contacted via Message'
+                        : 'Pending Counselling')}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.counselorMetricsRow}>
+                <View style={styles.counselorMetricBox}>
+                  <Text style={styles.counselorMetricVal}>
+                    {counselorState.counselor_call_count ?? 0}
+                  </Text>
+                  <Text style={styles.counselorMetricLabel}>Calls</Text>
+                </View>
+                <View style={styles.counselorMetricBox}>
+                  <Text style={styles.counselorMetricVal}>
+                    {counselorState.counselor_message_count ?? 0}
+                  </Text>
+                  <Text style={styles.counselorMetricLabel}>Messages</Text>
+                </View>
+                <View style={styles.counselorMetricBox}>
+                  <Text style={styles.counselorMetricVal}>
+                    {counselorState.counselor_notes?.length ?? 0}
+                  </Text>
+                  <Text style={styles.counselorMetricLabel}>Notes</Text>
+                </View>
+              </View>
+
+              {counselorState.last_contacted_at ? (
+                <Text style={styles.counselorMetaText}>
+                  Last contacted: {formatContactTime(counselorState.last_contacted_at)}
+                  {counselorState.last_call_duration != null && counselorState.last_call_duration > 0
+                    ? ` • Duration: ${formatDuration(counselorState.last_call_duration)}`
+                    : ''}
+                </Text>
+              ) : null}
+
+              {(lead.status === 'admission_done' ||
+                (counselorState.admission_requests && counselorState.admission_requests.length > 0)) ? (
+                <View style={styles.admissionStatusBox}>
+                  <Text style={styles.counselorEyebrow}>ADMISSION PROGRESS</Text>
+                  {lead.status === 'admission_done' ? (
+                    <Text style={[styles.admissionStatusTitle, { color: colors.success }]}>
+                      ✓ Admission Done
+                    </Text>
+                  ) : counselorState.admission_requests?.[0] ? (
+                    <View style={{ gap: 3, marginTop: 2 }}>
+                      <Text
+                        style={[
+                          styles.admissionStatusTitle,
+                          {
+                            color:
+                              counselorState.admission_requests[0].status === 'APPROVED'
+                                ? colors.success
+                                : counselorState.admission_requests[0].status === 'REJECTED'
+                                ? colors.danger
+                                : colors.warning,
+                          },
+                        ]}
+                      >
+                        Admission Request: {counselorState.admission_requests[0].status_display}
+                      </Text>
+                      {counselorState.admission_requests[0].message ? (
+                        <Text style={styles.counselorNoteBody}>
+                          {counselorState.admission_requests[0].message}
+                        </Text>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+
+              <View style={styles.counselorNotesDivider} />
+
+              <Text style={styles.counselorNotesHeading}>
+                Counselor Given Notes ({counselorState.counselor_notes?.length ?? 0})
+              </Text>
+
+              {counselorState.counselor_notes && counselorState.counselor_notes.length > 0 ? (
+                counselorState.counselor_notes.map((note) => {
+                  const isCall = note.kind === 'CALL';
+                  const isMessage = note.kind === 'MESSAGE';
+                  return (
+                    <View key={note.id} style={styles.counselorNoteItem}>
+                      <View style={styles.counselorNoteTopRow}>
+                        <View style={styles.counselorNoteBadgeRow}>
+                          <View
+                            style={[
+                              styles.counselorNoteKindBadge,
+                              isCall
+                                ? { backgroundColor: mode === 'dark' ? '#0B2A27' : '#E6F4F1' }
+                                : isMessage
+                                ? { backgroundColor: mode === 'dark' ? '#1E1B4B' : '#EEF2FF' }
+                                : { backgroundColor: colors.accentSoft },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.counselorNoteKindText,
+                                isCall
+                                  ? { color: COUNSELOR_TEAL }
+                                  : isMessage
+                                  ? { color: '#6366F1' }
+                                  : { color: colors.accent },
+                              ]}
+                            >
+                              {isCall ? '📞 ' : isMessage ? '✉️ ' : '📝 '}
+                              {note.kind_display}
+                            </Text>
+                          </View>
+                          {note.duration_seconds > 0 ? (
+                            <Text style={styles.counselorMetaText}>
+                              ({formatDuration(note.duration_seconds)})
+                            </Text>
+                          ) : null}
+                        </View>
+                        <Text style={styles.counselorMetaText}>
+                          {relativeDate(note.created_at)}
+                        </Text>
+                      </View>
+                      <Text style={styles.counselorNoteAuthor}>
+                        By {note.counselor_name || note.author_name || 'Counselor'}
+                      </Text>
+                      <Text style={styles.counselorNoteBody}>
+                        {note.body || note.content}
+                      </Text>
+                    </View>
+                  );
+                })
+              ) : (
+                <Text style={styles.notesText}>
+                  No counselor notes recorded yet. Progress will appear here once the counselor contacts or adds notes for this student.
+                </Text>
+              )}
+            </View>
+          </>
+        ) : null}
 
         {/* Follow-up */}
 
@@ -654,6 +865,130 @@ const createStyles = (colors: AppColors) => StyleSheet.create({
     fontSize: 14,
     color: colors.muted,
     lineHeight: 20,
+  },
+
+  counselorProgressCard: {
+    backgroundColor: colors.surface,
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: COUNSELOR_TEAL,
+    gap: 12,
+  },
+  counselorHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  counselorEyebrow: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+    color: COUNSELOR_TEAL,
+  },
+  counselorNameText: {
+    fontSize: 17,
+    fontWeight: '800',
+    color: colors.text,
+    marginTop: 2,
+  },
+  counselorMetaText: {
+    fontSize: 12,
+    color: colors.muted,
+    marginTop: 2,
+  },
+  counselorStatusPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  counselorStatusPillText: {
+    fontSize: 11.5,
+    fontWeight: '800',
+  },
+  counselorMetricsRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  counselorMetricBox: {
+    flex: 1,
+    backgroundColor: colors.surfaceMuted,
+    borderRadius: 12,
+    paddingVertical: 8,
+    alignItems: 'center',
+  },
+  counselorMetricVal: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.text,
+  },
+  counselorMetricLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.muted,
+    marginTop: 1,
+  },
+  admissionStatusBox: {
+    backgroundColor: colors.surfaceMuted,
+    borderRadius: 12,
+    padding: 12,
+    gap: 2,
+  },
+  admissionStatusTitle: {
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  counselorNotesDivider: {
+    height: 1,
+    backgroundColor: colors.border,
+  },
+  counselorNotesHeading: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  counselorNoteItem: {
+    backgroundColor: colors.surfaceMuted,
+    borderRadius: 12,
+    padding: 12,
+    gap: 4,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  counselorNoteTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  counselorNoteBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  counselorNoteKindBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+  },
+  counselorNoteKindText: {
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  counselorNoteAuthor: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: colors.secondary,
+  },
+  counselorNoteBody: {
+    fontSize: 13.5,
+    color: colors.text,
+    lineHeight: 19,
+    marginTop: 2,
   },
 
   followUpCard: {

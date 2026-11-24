@@ -181,11 +181,47 @@ export type CounselorAssignment = {
   forwarded_by_name: string;
 };
 
+export type CallerVisibleCounselorNote = {
+  id: number;
+  content: string;
+  body: string;
+  author_name: string;
+  counselor_name: string;
+  kind: 'CALL' | 'MESSAGE' | 'NOTE';
+  kind_display: string;
+  duration_seconds: number;
+  call_started_at?: string | null;
+  created_at: string;
+};
+
+export type CallerVisibleAdmissionRequest = {
+  id: number;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  status_display: string;
+  message: string;
+  counselor_name: string;
+  reviewed_at: string | null;
+  created_at: string;
+};
+
 export type LeadCounselorState = {
   lead_id: number;
+  lead_status?: string;
+  lead_status_display?: string;
   assignment: CounselorAssignment | null;
   can_forward: boolean;
   reason: string;
+  counselor_contact_status?: CounselorContactStatus;
+  counselor_contact_status_display?: string;
+  last_contacted_at?: string | null;
+  last_call_duration?: number | null;
+  counselor_call_count?: number;
+  counselor_message_count?: number;
+  has_pending_admission_request?: boolean;
+  latest_admission_request_status?: 'PENDING' | 'APPROVED' | 'REJECTED' | null;
+  latest_admission_request_status_display?: string | null;
+  admission_requests?: CallerVisibleAdmissionRequest[];
+  counselor_notes?: CallerVisibleCounselorNote[];
 };
 
 export type CounselorContactStatus = 'PENDING' | 'CONTACTED' | 'CONTACTED_BY_MESSAGE';

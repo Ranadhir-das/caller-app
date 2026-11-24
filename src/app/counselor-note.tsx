@@ -123,7 +123,7 @@ export default function CounselorNoteScreen() {
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>Consultation Notes</Text>
             <Text style={styles.sectionHint}>
-              Private notes visible only to you and management.
+              Visible to you, the assigned caller, and management.
             </Text>
           </View>
 
@@ -139,7 +139,7 @@ export default function CounselorNoteScreen() {
           <View style={styles.infoBanner}>
             <Text style={styles.infoIcon}>🔒</Text>
             <Text style={styles.infoText}>
-              These notes are private to you and CRM administrators. Callers and other counselors cannot see them.
+              Shared with the lead&apos;s assigned caller and CRM management so they can track counselling progress. Other counselors and unassigned callers cannot see them.
             </Text>
           </View>
 

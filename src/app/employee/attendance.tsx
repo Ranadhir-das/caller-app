@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { router } from 'expo-router';
 import {
   ActivityIndicator,
   Alert,
@@ -10,11 +11,20 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useAuth } from '@/context/AuthContext';
 import { useAppTheme, useAppStyles, type AppColors } from '@/context/AppThemeContext';
-import { useEmployeeWorkspace, type AttendanceRequestItem } from '@/context/EmployeeWorkspaceContext';
+import { useActivity } from '@/context/ActivityContext';
+import {
+  useEmployeeWorkspace,
+  type AttendanceRequestItem,
+  type EmployeeAttendanceSummaryBucket,
+  type EmployeeShiftDayRecord,
+} from '@/context/EmployeeWorkspaceContext';
+import { getEmployeeAttendanceOverview } from '@/services/employee';
 import { AttendanceRequestModal } from '@/components/AttendanceRequestModal';
 
 type SubTab = 'records' | 'requests' | 'photos';
+type DayStatusFilter = 'ALL' | 'PRESENT' | 'ABSENT' | 'HOLIDAY' | 'SUNDAY' | 'LEAVE';
 
 function formatTime(isoString?: string | null): string {
   if (!isoString) return '—';
@@ -35,17 +45,36 @@ function formatDateLong(dateStr?: string | null): string {
       const [y, m, d] = parts.map(Number);
       const date = new Date(y, m - 1, d);
       if (!isNaN(date.getTime())) {
-        return date.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+        return date.toLocaleDateString('en-IN', {
+          weekday: 'short',
+          day: 'numeric',
+          month: 'short',
+          year: 'numeric',
+        });
       }
     }
     const date = new Date(dateStr);
     if (!isNaN(date.getTime())) {
-      return date.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+      return date.toLocaleDateString('en-IN', {
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      });
     }
     return dateStr;
   } catch {
     return dateStr || 'Today';
   }
+}
+
+function formatSecondsHm(totalSeconds?: number | null): string {
+  if (!totalSeconds || totalSeconds < 0) return '0h 0m';
+  const sec = Math.floor(totalSeconds);
+  const hours = Math.floor(sec / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  if (hours > 0) return `${hours}h ${mins}m`;
+  return `${mins}m`;
 }
 
 function calculateShiftDuration(inStr?: string | null, outStr?: string | null): string {
@@ -61,27 +90,214 @@ function calculateShiftDuration(inStr?: string | null, outStr?: string | null): 
   return `${mins}m`;
 }
 
+function isPresentStatus(code?: string): boolean {
+  return (
+    code === 'FULL_SHIFT' ||
+    code === 'SHORT_SHIFT' ||
+    code === 'ACTIVE_SHIFT' ||
+    code === 'ACTIVE' ||
+    code === 'MISSING_CHECKOUT' ||
+    code === 'PRESENT' ||
+    code === 'WFH'
+  );
+}
+
+const EMPTY_BUCKET: EmployeeAttendanceSummaryBucket = {
+  present: 0,
+  full_shift: 0,
+  short_shift: 0,
+  active_shift: 0,
+  missing_checkout: 0,
+  absent: 0,
+  holiday: 0,
+  sunday: 0,
+  leave: 0,
+  not_started: 0,
+  total_days: 0,
+  eligible_working_days: 0,
+  attendance_pct: 0,
+  total_shift_seconds: 0,
+  total_shift_hours: 0,
+  total_shift_formatted: '0h 0m',
+  total_net_seconds: 0,
+  total_net_hours: 0,
+  total_net_formatted: '0h 0m',
+  total_break_seconds: 0,
+  total_break_formatted: '0h 0m',
+};
+
 export default function AttendanceScreen() {
+  const { token } = useAuth();
   const { colors, mode } = useAppTheme();
   const styles = useAppStyles(createStyles);
-  const { data, refreshing, busy, load, photo, cancelAttendanceRequest } = useEmployeeWorkspace();
+  const { data, refreshing, load, cancelAttendanceRequest } = useEmployeeWorkspace();
+  const {
+    session,
+    hasActiveSession,
+    elapsedGross,
+    elapsedNet,
+    elapsedBreak,
+    mutating: shiftMutating,
+    startShift,
+    refreshCurrent,
+  } = useActivity();
 
   const [activeTab, setActiveTab] = useState<SubTab>('records');
+  const [selectedScope, setSelectedScope] = useState<string>('CURRENT');
+  const [statusFilter, setStatusFilter] = useState<DayStatusFilter>('ALL');
+  const [extraMonthRecords, setExtraMonthRecords] = useState<Record<string, EmployeeShiftDayRecord[]>>({});
+  const [loadingMonth, setLoadingMonth] = useState(false);
   const [requestModalVisible, setRequestModalVisible] = useState(false);
   const [cancellingId, setCancellingId] = useState<number | null>(null);
 
+  const overview = data?.attendance_overview;
   const todayDate = data?.date || new Date().toISOString().slice(0, 10);
-  const todayRecord = useMemo(() => {
-    return data?.attendance?.find((a) => a.date === todayDate);
-  }, [data?.attendance, todayDate]);
+  const currentMonthKey = overview?.current_month || todayDate.slice(0, 7);
 
-  const isCheckedIn = !!todayRecord?.checked_in;
-  const isCheckedOut = !!todayRecord?.checked_out;
-  const isEnrolled = !!data?.enrolled;
+  // Resolve effective selected scope ('ALL' or 'YYYY-MM')
+  const effectiveMonthKey = selectedScope === 'CURRENT' ? currentMonthKey : selectedScope;
+
+  const handleRefreshAll = useCallback(async () => {
+    await Promise.all([load(), refreshCurrent()]);
+  }, [load, refreshCurrent]);
+
+  // Ensure initial workspace load if user navigated straight to Attendance tab
+  useEffect(() => {
+    if (!data && token) {
+      void load();
+    }
+  }, [data, token, load]);
+
+  // Fetch older month daily records on demand if outside the initial 366-day snapshot
+  useEffect(() => {
+    if (
+      !token ||
+      effectiveMonthKey === 'ALL' ||
+      !overview ||
+      extraMonthRecords[effectiveMonthKey]
+    ) {
+      return;
+    }
+    const alreadyHasMonth = overview.daily_records.some(
+      (r) => (r.month || r.date.slice(0, 7)) === effectiveMonthKey,
+    );
+    if (alreadyHasMonth) return;
+
+    let cancelled = false;
+    setLoadingMonth(true);
+    getEmployeeAttendanceOverview(token, effectiveMonthKey)
+      .then((res) => {
+        if (!cancelled && res?.daily_records) {
+          setExtraMonthRecords((prev) => ({
+            ...prev,
+            [effectiveMonthKey]: res.daily_records,
+          }));
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingMonth(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, effectiveMonthKey, overview, extraMonthRecords]);
+
+  const todayRecord = useMemo(() => {
+    if (overview?.today_shift) return overview.today_shift;
+    return data?.attendance?.find((a) => a.date === todayDate) || null;
+  }, [overview?.today_shift, data?.attendance, todayDate]);
+
+  const liveSessionIsToday = Boolean(hasActiveSession && session && session.date === todayDate);
+  const shiftInIso = liveSessionIsToday ? session?.started_at : (todayRecord?.in_time || todayRecord?.checked_in);
+  const shiftOutIso = liveSessionIsToday ? null : (todayRecord?.out_time || todayRecord?.checked_out);
+  const hasShiftStartedToday = Boolean(liveSessionIsToday || shiftInIso);
+  const hasShiftEndedToday = Boolean(!liveSessionIsToday && shiftInIso && shiftOutIso);
+  const isPausedToday = Boolean(liveSessionIsToday && session?.status === 'PAUSED');
+
+  const todayInDisplay = liveSessionIsToday
+    ? formatTime(session?.started_at)
+    : todayRecord?.in_time_formatted && todayRecord.in_time_formatted !== '—'
+    ? todayRecord.in_time_formatted
+    : formatTime(shiftInIso);
+
+  const todayOutDisplay = liveSessionIsToday
+    ? isPausedToday
+      ? 'On Break'
+      : 'Active'
+    : todayRecord?.out_time_formatted && todayRecord.out_time_formatted !== '—'
+    ? todayRecord.out_time_formatted
+    : formatTime(shiftOutIso);
+
+  const todayTotalHoursDisplay = liveSessionIsToday
+    ? formatSecondsHm(elapsedGross)
+    : hasShiftStartedToday
+    ? todayRecord?.total_hours_formatted && todayRecord.total_hours_formatted !== '—'
+      ? todayRecord.total_hours_formatted
+      : calculateShiftDuration(shiftInIso, shiftOutIso)
+    : '—';
+
+  const todayNetDisplay = liveSessionIsToday
+    ? formatSecondsHm(elapsedNet)
+    : todayRecord?.net_work_formatted || null;
+  const todayBreakSeconds = liveSessionIsToday ? elapsedBreak : (todayRecord?.break_seconds || 0);
+
+  const monthsList = overview?.months || [];
+  const activeSummaryBucket: EmployeeAttendanceSummaryBucket = useMemo(() => {
+    if (!overview) {
+      const list = data?.attendance || [];
+      const present = list.filter((a) => isPresentStatus(a.status_code || a.status) || !!a.checked_in).length;
+      return { ...EMPTY_BUCKET, present, total_days: list.length };
+    }
+    if (effectiveMonthKey === 'ALL') {
+      return overview.all_months;
+    }
+    return monthsList.find((m) => m.month === effectiveMonthKey) || EMPTY_BUCKET;
+  }, [overview, effectiveMonthKey, monthsList, data?.attendance]);
+
+  const activeScopeTitle = useMemo(() => {
+    if (effectiveMonthKey === 'ALL') {
+      const count = overview?.all_months?.months_count || monthsList.length || 1;
+      return `All Months Summary (${count} ${count === 1 ? 'Month' : 'Months'})`;
+    }
+    const found = monthsList.find((m) => m.month === effectiveMonthKey);
+    return found ? `${found.label} Summary` : `${effectiveMonthKey} Summary`;
+  }, [effectiveMonthKey, overview?.all_months?.months_count, monthsList]);
+
+  const baseDailyRecords = useMemo(() => {
+    const base = overview?.daily_records || data?.attendance || [];
+    if (effectiveMonthKey === 'ALL') {
+      return base;
+    }
+    const fromSnapshot = base.filter((r) => (r.month || r.date.slice(0, 7)) === effectiveMonthKey);
+    if (fromSnapshot.length > 0) return fromSnapshot;
+    return extraMonthRecords[effectiveMonthKey] || [];
+  }, [overview?.daily_records, data?.attendance, effectiveMonthKey, extraMonthRecords]);
+
+  const filteredDailyRecords = useMemo(() => {
+    if (statusFilter === 'ALL') return baseDailyRecords;
+    return baseDailyRecords.filter((r) => {
+      const code = r.status_code || r.status;
+      if (statusFilter === 'PRESENT') return isPresentStatus(code);
+      if (statusFilter === 'ABSENT') return code === 'ABSENT';
+      if (statusFilter === 'HOLIDAY') return code === 'HOLIDAY';
+      if (statusFilter === 'SUNDAY') return code === 'WEEK_OFF';
+      if (statusFilter === 'LEAVE') return code === 'LEAVE' || code === 'ON_LEAVE';
+      return true;
+    });
+  }, [baseDailyRecords, statusFilter]);
 
   const requests = data?.attendance_requests || [];
-  const attendanceList = data?.attendance || [];
   const photoRequests = data?.photo_requests || [];
+
+  const handleStartShiftPress = async () => {
+    try {
+      await startShift();
+      await load();
+    } catch {
+      router.push('/activity' as never);
+    }
+  };
 
   const handleCancelRequest = (req: AttendanceRequestItem) => {
     Alert.alert(
@@ -104,181 +320,369 @@ export default function AttendanceScreen() {
             }
           },
         },
-      ]
+      ],
     );
   };
+
+  const getStatusColors = (code?: string) => {
+    const greenFg = mode === 'dark' ? colors.success : '#047857';
+    switch (code) {
+      case 'FULL_SHIFT':
+      case 'PRESENT':
+        return { bg: colors.successSoft, fg: greenFg };
+      case 'ACTIVE_SHIFT':
+      case 'ACTIVE':
+        return { bg: colors.accentSoft, fg: colors.primary };
+      case 'SHORT_SHIFT':
+        return { bg: colors.warningSoft, fg: colors.warning };
+      case 'ABSENT':
+      case 'MISSING_CHECKOUT':
+        return { bg: colors.dangerSoft, fg: colors.danger };
+      case 'HOLIDAY':
+        return {
+          bg: mode === 'dark' ? '#172554' : '#DBEAFE',
+          fg: mode === 'dark' ? '#60A5FA' : '#1D4ED8',
+        };
+      case 'WEEK_OFF':
+        return {
+          bg: mode === 'dark' ? '#2E1065' : '#F3E8FF',
+          fg: mode === 'dark' ? '#C084FC' : '#7E22CE',
+        };
+      case 'LEAVE':
+      case 'ON_LEAVE':
+        return { bg: colors.orangeSoft, fg: colors.orange };
+      default:
+        return { bg: colors.surfaceMuted, fg: colors.muted };
+    }
+  };
+
+  const todayBadgeCode = liveSessionIsToday
+    ? 'ACTIVE_SHIFT'
+    : hasShiftEndedToday
+    ? todayRecord?.status_code || 'FULL_SHIFT'
+    : todayRecord?.status_code || 'NOT_STARTED';
+  const todayBadgeStyle = getStatusColors(todayBadgeCode);
+  const todayStatusText = liveSessionIsToday
+    ? isPausedToday
+      ? '● Shift Paused (Break)'
+      : '● In Shift (Active)'
+    : hasShiftEndedToday
+    ? '● Shift Completed'
+    : todayRecord?.status_label || '○ Shift Not Started';
+
+  const greenText = mode === 'dark' ? colors.success : '#047857';
+  const blueText = mode === 'dark' ? '#60A5FA' : '#1D4ED8';
+  const purpleText = mode === 'dark' ? '#C084FC' : '#7E22CE';
 
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView
         contentContainerStyle={styles.content}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={load} tintColor={colors.accent} />}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={handleRefreshAll}
+            tintColor={colors.accent}
+          />
+        }
       >
         {/* Header */}
         <View style={styles.headerRow}>
-          <View>
-            <Text style={styles.pageTitle}>Attendance</Text>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.pageTitle}>Attendance &amp; Shifts</Text>
             <Text style={styles.pageSubtitle}>{formatDateLong(todayDate)}</Text>
           </View>
-          <View
-            style={[
-              styles.enrollmentBadge,
-              {
-                backgroundColor: isEnrolled ? colors.successSoft : colors.warningSoft,
-                borderColor: isEnrolled ? colors.success : colors.warning,
-              },
-            ]}
-          >
-            <Text
+          {overview?.all_months ? (
+            <View
               style={[
-                styles.enrollmentBadgeText,
-                { color: isEnrolled ? (mode === 'dark' ? colors.success : '#047857') : colors.warning },
+                styles.enrollmentBadge,
+                {
+                  backgroundColor: colors.accentSoft,
+                  borderColor: colors.primary,
+                },
               ]}
             >
-              {isEnrolled ? '✓ Face ID Enrolled' : '⚠️ Not Enrolled'}
-            </Text>
-          </View>
+              <Text style={[styles.enrollmentBadgeText, { color: colors.primary }]}>
+                {overview.all_months.attendance_pct}% Attendance
+              </Text>
+            </View>
+          ) : null}
         </View>
 
         {/* ================= 1. TODAY'S SHIFT STATUS CARD ================= */}
         <View style={styles.todayCard}>
           <View style={styles.todayCardHeader}>
-            <View style={{ gap: 2 }}>
-              <Text style={styles.todayLabel}>TODAY'S SHIFT</Text>
-              <Text style={styles.todayDateText}>{todayDate}</Text>
+            <View style={{ gap: 2, flex: 1 }}>
+              <Text style={styles.todayLabel}>TODAY&apos;S SHIFT</Text>
+              <Text style={styles.todayDateText}>{formatDateLong(todayDate)}</Text>
             </View>
-            <View
-              style={[
-                styles.statusPill,
-                {
-                  backgroundColor: isCheckedOut
-                    ? colors.successSoft
-                    : isCheckedIn
-                    ? colors.accentSoft
-                    : colors.surfaceMuted,
-                },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.statusPillText,
-                  {
-                    color: isCheckedOut
-                      ? (mode === 'dark' ? colors.success : '#047857')
-                      : isCheckedIn
-                      ? colors.primary
-                      : colors.muted,
-                  },
-                ]}
-              >
-                {isCheckedOut ? '● Shift Completed' : isCheckedIn ? '● In Shift (Active)' : '○ Not Checked In'}
+            <View style={[styles.statusPill, { backgroundColor: todayBadgeStyle.bg }]}>
+              <Text style={[styles.statusPillText, { color: todayBadgeStyle.fg }]}>
+                {todayStatusText}
               </Text>
             </View>
           </View>
 
-          {/* Time Columns Grid */}
+          {/* Shift Start / Shift End / Total Hours Grid */}
           <View style={styles.timeGrid}>
             <View style={styles.timeCol}>
               <Text style={styles.timeColLabel}>IN TIME</Text>
-              <Text style={styles.timeColValue}>{formatTime(todayRecord?.checked_in)}</Text>
+              <Text style={styles.timeColSubHint}>Shift Start</Text>
+              <Text style={styles.timeColValue}>{todayInDisplay}</Text>
             </View>
             <View style={styles.timeDivider} />
             <View style={styles.timeCol}>
               <Text style={styles.timeColLabel}>OUT TIME</Text>
-              <Text style={styles.timeColValue}>{formatTime(todayRecord?.checked_out)}</Text>
+              <Text style={styles.timeColSubHint}>Shift End</Text>
+              <Text style={styles.timeColValue}>{todayOutDisplay}</Text>
             </View>
             <View style={styles.timeDivider} />
             <View style={styles.timeCol}>
-              <Text style={styles.timeColLabel}>DURATION</Text>
+              <Text style={styles.timeColLabel}>TOTAL HOURS</Text>
+              <Text style={styles.timeColSubHint}>Start → End</Text>
               <Text
                 style={[
                   styles.timeColValue,
-                  isCheckedIn && !isCheckedOut && { color: colors.primary, fontWeight: '800' },
+                  { color: colors.primary, fontWeight: '800' },
                 ]}
               >
-                {calculateShiftDuration(todayRecord?.checked_in, todayRecord?.checked_out)}
+                {todayTotalHoursDisplay}
               </Text>
             </View>
           </View>
 
-          {/* Action Buttons */}
+          {hasShiftStartedToday && todayNetDisplay ? (
+            <Text style={styles.netHoursCaption}>
+              Net Work Time: <Text style={{ fontWeight: '700', color: colors.text }}>{todayNetDisplay}</Text>
+              {todayBreakSeconds > 0 ? ` • Break: ${formatSecondsHm(todayBreakSeconds)}` : ''}
+            </Text>
+          ) : null}
+
+          {/* Shift Controls Row */}
           <View style={styles.actionButtonsRow}>
-            {!isEnrolled ? (
+            {liveSessionIsToday ? (
               <Pressable
                 accessibilityRole="button"
-                disabled={busy}
-                onPress={() => photo('ENROLL')}
-                style={[styles.primaryPunchBtn, busy && { opacity: 0.6 }]}
+                onPress={() => router.push('/activity' as never)}
+                style={styles.punchInBtn}
               >
-                {busy ? (
+                <Text style={styles.punchBtnIcon}>⏱️</Text>
+                <Text style={styles.punchInText}>Manage / End Shift</Text>
+              </Pressable>
+            ) : !hasShiftEndedToday ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={shiftMutating}
+                onPress={handleStartShiftPress}
+                style={[styles.punchInBtn, shiftMutating && { opacity: 0.6 }]}
+              >
+                {shiftMutating ? (
                   <ActivityIndicator color={colors.onPrimary} size="small" />
                 ) : (
                   <>
-                    <Text style={styles.punchBtnIcon}>📸</Text>
-                    <Text style={styles.punchBtnText}>Capture Enrollment Photo</Text>
+                    <Text style={styles.punchBtnIcon}>▶</Text>
+                    <Text style={styles.punchInText}>Start Shift</Text>
                   </>
                 )}
               </Pressable>
             ) : (
-              <>
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={busy}
-                  onPress={() => photo('IN')}
-                  style={[
-                    styles.punchInBtn,
-                    isCheckedIn && !isCheckedOut && styles.punchBtnDone,
-                    busy && { opacity: 0.6 },
-                  ]}
-                >
-                  <Text style={styles.punchBtnIcon}>📥</Text>
-                  <Text style={[styles.punchInText, isCheckedIn && !isCheckedOut && { color: colors.muted }]}>
-                    {isCheckedIn ? 'Checked In' : 'Photo Check-in'}
-                  </Text>
-                </Pressable>
-
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={busy}
-                  onPress={() => photo('OUT')}
-                  style={[
-                    styles.punchOutBtn,
-                    isCheckedOut && styles.punchBtnDone,
-                    busy && { opacity: 0.6 },
-                  ]}
-                >
-                  <Text style={styles.punchBtnIcon}>📤</Text>
-                  <Text style={[styles.punchOutText, isCheckedOut && { color: colors.muted }]}>
-                    {isCheckedOut ? 'Checked Out' : 'Photo Check-out'}
-                  </Text>
-                </Pressable>
-              </>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => router.push('/activity' as never)}
+                style={styles.punchInBtn}
+              >
+                <Text style={styles.punchBtnIcon}>📋</Text>
+                <Text style={styles.punchInText}>Shift Timeline</Text>
+              </Pressable>
             )}
-          </View>
 
-          <Text style={styles.guidanceNotice}>
-            💡 Photos are private and verified automatically with AI face recognition.
-          </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setRequestModalVisible(true)}
+              style={styles.punchOutBtn}
+            >
+              <Text style={styles.punchBtnIcon}>⏰</Text>
+              <Text style={styles.punchOutText}>Shift Request</Text>
+            </Pressable>
+          </View>
         </View>
 
-        {/* ================= 2. ATTENDANCE METRICS STRIP ================= */}
-        <View style={styles.metricsRow}>
-          <View style={styles.metricCard}>
-            <Text style={styles.metricNumber}>{attendanceList.length}</Text>
-            <Text style={styles.metricLabel}>Total Days</Text>
-          </View>
-          <View style={styles.metricCard}>
-            <Text style={[styles.metricNumber, { color: mode === 'dark' ? colors.success : '#047857' }]}>
-              {attendanceList.filter((a) => !!a.checked_out).length}
+        {/* ================= 2. MONTH / ALL-MONTHS SELECTOR & BREAKDOWN ================= */}
+        <View style={styles.summarySectionCard}>
+          <View style={styles.summaryTitleRow}>
+            <Text style={styles.sectionHeading}>{activeScopeTitle}</Text>
+            <Text style={styles.summaryRateBadge}>
+              {activeSummaryBucket.attendance_pct}% Present
             </Text>
-            <Text style={styles.metricLabel}>Completed</Text>
           </View>
-          <View style={styles.metricCard}>
-            <Text style={[styles.metricNumber, { color: colors.warning }]}>
-              {requests.filter((r) => r.status === 'PENDING').length}
-            </Text>
-            <Text style={styles.metricLabel}>Pending Req</Text>
+
+          {/* Month Selector Pills */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.monthPillsRow}
+          >
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setSelectedScope('ALL')}
+              style={[
+                styles.monthPill,
+                effectiveMonthKey === 'ALL' && styles.monthPillActive,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.monthPillText,
+                  effectiveMonthKey === 'ALL' && styles.monthPillTextActive,
+                ]}
+              >
+                All Months
+              </Text>
+            </Pressable>
+
+            {monthsList.map((m) => {
+              const selected = effectiveMonthKey === m.month;
+              return (
+                <Pressable
+                  key={m.month}
+                  accessibilityRole="button"
+                  onPress={() => setSelectedScope(m.month)}
+                  style={[styles.monthPill, selected && styles.monthPillActive]}
+                >
+                  <Text style={[styles.monthPillText, selected && styles.monthPillTextActive]}>
+                    {m.short_label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          {/* 6-Card Meaningful Attendance Breakdown */}
+          <View style={styles.kpiGrid}>
+            <Pressable
+              style={styles.kpiTile}
+              onPress={() => {
+                setActiveTab('records');
+                setStatusFilter(statusFilter === 'PRESENT' ? 'ALL' : 'PRESENT');
+              }}
+            >
+              <Text style={[styles.kpiValue, { color: greenText }]}>
+                {activeSummaryBucket.present}
+              </Text>
+              <Text style={styles.kpiLabel}>Attendance</Text>
+              <Text style={styles.kpiSub}>
+                Full {activeSummaryBucket.full_shift} • Short {activeSummaryBucket.short_shift}
+              </Text>
+            </Pressable>
+
+            <Pressable
+              style={styles.kpiTile}
+              onPress={() => {
+                setActiveTab('records');
+                setStatusFilter(statusFilter === 'ABSENT' ? 'ALL' : 'ABSENT');
+              }}
+            >
+              <Text style={[styles.kpiValue, { color: colors.danger }]}>
+                {activeSummaryBucket.absent}
+              </Text>
+              <Text style={styles.kpiLabel}>Absent</Text>
+              <Text style={styles.kpiSub}>Unexcused days</Text>
+            </Pressable>
+
+            <Pressable
+              style={styles.kpiTile}
+              onPress={() => {
+                setActiveTab('records');
+                setStatusFilter(statusFilter === 'HOLIDAY' ? 'ALL' : 'HOLIDAY');
+              }}
+            >
+              <Text style={[styles.kpiValue, { color: blueText }]}>
+                {activeSummaryBucket.holiday}
+              </Text>
+              <Text style={styles.kpiLabel}>Holiday</Text>
+              <Text style={styles.kpiSub}>Company holidays</Text>
+            </Pressable>
+
+            <Pressable
+              style={styles.kpiTile}
+              onPress={() => {
+                setActiveTab('records');
+                setStatusFilter(statusFilter === 'SUNDAY' ? 'ALL' : 'SUNDAY');
+              }}
+            >
+              <Text style={[styles.kpiValue, { color: purpleText }]}>
+                {activeSummaryBucket.sunday}
+              </Text>
+              <Text style={styles.kpiLabel}>Sunday</Text>
+              <Text style={styles.kpiSub}>Weekly offs</Text>
+            </Pressable>
+
+            <Pressable
+              style={styles.kpiTile}
+              onPress={() => {
+                setActiveTab('records');
+                setStatusFilter(statusFilter === 'LEAVE' ? 'ALL' : 'LEAVE');
+              }}
+            >
+              <Text style={[styles.kpiValue, { color: colors.orange }]}>
+                {activeSummaryBucket.leave}
+              </Text>
+              <Text style={styles.kpiLabel}>Leave</Text>
+              <Text style={styles.kpiSub}>Approved leaves</Text>
+            </Pressable>
+
+            <View style={styles.kpiTile}>
+              <Text style={[styles.kpiValue, { color: colors.primary, fontSize: 16 }]}>
+                {activeSummaryBucket.total_shift_formatted}
+              </Text>
+              <Text style={styles.kpiLabel}>Shift Hours</Text>
+              <Text style={styles.kpiSub}>
+                Net {activeSummaryBucket.total_net_formatted}
+              </Text>
+            </View>
           </View>
+
+          {/* All Months Side-by-Side Breakdown Cards */}
+          {effectiveMonthKey === 'ALL' && monthsList.length > 0 ? (
+            <View style={styles.allMonthsTableWrap}>
+              <Text style={styles.allMonthsTitle}>Month-Wise Attendance History</Text>
+              {monthsList.map((m) => (
+                <Pressable
+                  key={m.month}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setSelectedScope(m.month);
+                    setActiveTab('records');
+                  }}
+                  style={styles.monthBreakdownCard}
+                >
+                  <View style={styles.monthBreakdownHeader}>
+                    <Text style={styles.monthBreakdownName}>{m.label}</Text>
+                    <Text style={[styles.monthBreakdownHours, { color: colors.primary }]}>
+                      {m.total_shift_formatted} ›
+                    </Text>
+                  </View>
+                  <View style={styles.monthMiniStatsRow}>
+                    <Text style={[styles.monthMiniStat, { color: greenText }]}>
+                      Present: {m.present}
+                    </Text>
+                    <Text style={[styles.monthMiniStat, { color: colors.danger }]}>
+                      Absent: {m.absent}
+                    </Text>
+                    <Text style={[styles.monthMiniStat, { color: blueText }]}>
+                      Holiday: {m.holiday}
+                    </Text>
+                    <Text style={[styles.monthMiniStat, { color: purpleText }]}>
+                      Sun: {m.sunday}
+                    </Text>
+                    <Text style={[styles.monthMiniStat, { color: colors.orange }]}>
+                      Leave: {m.leave}
+                    </Text>
+                  </View>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
         </View>
 
         {/* ================= 3. SECTION SEGMENT TABS ================= */}
@@ -294,7 +698,7 @@ export default function AttendanceScreen() {
                 activeTab === 'records' ? styles.segmentBtnTextActive : { color: colors.muted },
               ]}
             >
-              📅 Records ({attendanceList.length})
+              📅 Days ({filteredDailyRecords.length})
             </Text>
           </Pressable>
 
@@ -329,47 +733,91 @@ export default function AttendanceScreen() {
           </Pressable>
         </View>
 
-        {/* ================= TAB 1: ATTENDANCE RECORDS ================= */}
+        {/* ================= TAB 1: DAILY SHIFT & ATTENDANCE RECORDS ================= */}
         {activeTab === 'records' && (
           <View style={{ gap: 10 }}>
-            {attendanceList.length > 0 ? (
-              attendanceList.map((r) => {
-                const isComplete = !!r.checked_out;
-                const isInProgress = !!r.checked_in && !r.checked_out;
-                const duration = calculateShiftDuration(r.checked_in, r.checked_out);
+            {/* Quick Day Status Filter Chips */}
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.filterChipsRow}
+            >
+              {(
+                [
+                  { id: 'ALL', label: 'All Days' },
+                  { id: 'PRESENT', label: 'Present' },
+                  { id: 'ABSENT', label: 'Absent' },
+                  { id: 'HOLIDAY', label: 'Holiday' },
+                  { id: 'SUNDAY', label: 'Sunday' },
+                  { id: 'LEAVE', label: 'Leave' },
+                ] as { id: DayStatusFilter; label: string }[]
+              ).map((chip) => {
+                const active = statusFilter === chip.id;
+                return (
+                  <Pressable
+                    key={chip.id}
+                    onPress={() => setStatusFilter(chip.id)}
+                    style={[styles.filterChip, active && styles.filterChipActive]}
+                  >
+                    <Text style={[styles.filterChipText, active && styles.filterChipTextActive]}>
+                      {chip.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            {loadingMonth ? (
+              <View style={styles.emptyCard}>
+                <ActivityIndicator color={colors.primary} />
+                <Text style={styles.emptySubtitle}>Loading monthly shift records...</Text>
+              </View>
+            ) : filteredDailyRecords.length > 0 ? (
+              filteredDailyRecords.map((r) => {
+                const isTodayRow = r.date === todayDate;
+                const code =
+                  isTodayRow && liveSessionIsToday
+                    ? 'ACTIVE_SHIFT'
+                    : r.status_code || r.status;
+                const badgeColors = getStatusColors(code);
+                const labelText =
+                  isTodayRow && liveSessionIsToday
+                    ? isPausedToday
+                      ? 'On Break'
+                      : 'Active Shift'
+                    : r.status_label || code;
+
+                const rowInStr =
+                  isTodayRow && liveSessionIsToday
+                    ? todayInDisplay
+                    : r.in_time_formatted && r.in_time_formatted !== '—'
+                    ? r.in_time_formatted
+                    : formatTime(r.in_time || r.checked_in);
+
+                const rowOutStr =
+                  isTodayRow && liveSessionIsToday
+                    ? todayOutDisplay
+                    : r.out_time_formatted && r.out_time_formatted !== '—'
+                    ? r.out_time_formatted
+                    : formatTime(r.out_time || r.checked_out);
+
+                const rowTotalStr =
+                  isTodayRow && liveSessionIsToday
+                    ? todayTotalHoursDisplay
+                    : r.total_hours_formatted && r.total_hours_formatted !== '—'
+                    ? r.total_hours_formatted
+                    : calculateShiftDuration(r.in_time || r.checked_in, r.out_time || r.checked_out);
 
                 return (
-                  <View key={r.id} style={styles.card}>
+                  <View key={`${r.date}-${r.id}`} style={styles.card}>
                     <View style={styles.cardHeaderRow}>
-                      <View style={{ gap: 2 }}>
+                      <View style={{ gap: 2, flex: 1 }}>
                         <Text style={styles.cardDateTitle}>{formatDateLong(r.date)}</Text>
                         <Text style={styles.cardDateSub}>{r.date}</Text>
                       </View>
-                      <View
-                        style={[
-                          styles.statusBadge,
-                          {
-                            backgroundColor: isComplete
-                              ? colors.successSoft
-                              : isInProgress
-                              ? colors.accentSoft
-                              : colors.surfaceMuted,
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.statusBadgeText,
-                            {
-                              color: isComplete
-                                ? (mode === 'dark' ? colors.success : '#047857')
-                                : isInProgress
-                                ? colors.primary
-                                : colors.muted,
-                            },
-                          ]}
-                        >
-                          {isComplete ? 'Completed' : isInProgress ? 'In Shift' : 'Pending'}
+                      <View style={[styles.statusBadge, { backgroundColor: badgeColors.bg }]}>
+                        <Text style={[styles.statusBadgeText, { color: badgeColors.fg }]}>
+                          {labelText}
                         </Text>
                       </View>
                     </View>
@@ -377,28 +825,44 @@ export default function AttendanceScreen() {
                     <View style={styles.recordTimeRow}>
                       <View style={styles.timeBlock}>
                         <Text style={styles.timeBlockLabel}>IN TIME</Text>
-                        <Text style={styles.timeBlockValue}>{formatTime(r.checked_in)}</Text>
+                        <Text style={styles.timeBlockValue}>{rowInStr}</Text>
                       </View>
                       <View style={styles.timeBlock}>
                         <Text style={styles.timeBlockLabel}>OUT TIME</Text>
-                        <Text style={styles.timeBlockValue}>{formatTime(r.checked_out)}</Text>
+                        <Text style={styles.timeBlockValue}>{rowOutStr}</Text>
                       </View>
                       <View style={styles.timeBlock}>
                         <Text style={styles.timeBlockLabel}>TOTAL HOURS</Text>
-                        <Text style={[styles.timeBlockValue, { color: colors.primary, fontWeight: '700' }]}>
-                          {duration}
+                        <Text
+                          style={[
+                            styles.timeBlockValue,
+                            { color: colors.primary, fontWeight: '800' },
+                          ]}
+                        >
+                          {rowTotalStr}
                         </Text>
                       </View>
                     </View>
+
+                    {(r.break_seconds ?? 0) > 0 && r.net_work_formatted ? (
+                      <Text style={styles.rowSubNote}>
+                        Net Work: {r.net_work_formatted} • Break: {r.break_formatted}
+                      </Text>
+                    ) : null}
+                    {r.exception_status ? (
+                      <Text style={[styles.rowSubNote, { color: greenText }]}>
+                        ✓ {r.exception_status}
+                      </Text>
+                    ) : null}
                   </View>
                 );
               })
             ) : (
               <View style={styles.emptyCard}>
                 <Text style={styles.emptyIcon}>📅</Text>
-                <Text style={styles.emptyTitle}>No Attendance Records</Text>
+                <Text style={styles.emptyTitle}>No Matching Days</Text>
                 <Text style={styles.emptySubtitle}>
-                  Mark your photo check-in today to start building your attendance record history.
+                  No attendance records match the selected month and filter.
                 </Text>
               </View>
             )}
@@ -409,7 +873,7 @@ export default function AttendanceScreen() {
         {activeTab === 'requests' && (
           <View style={{ gap: 12 }}>
             <View style={styles.requestsActionBar}>
-              <Text style={styles.sectionHeading}>Late & Early Requests</Text>
+              <Text style={styles.sectionHeading}>Late &amp; Early Requests</Text>
               <Pressable
                 accessibilityRole="button"
                 style={styles.newRequestBtn}
@@ -433,7 +897,7 @@ export default function AttendanceScreen() {
                 const badgeColor = isPending
                   ? colors.warning
                   : isApproved
-                  ? (mode === 'dark' ? colors.success : '#047857')
+                  ? greenText
                   : colors.danger;
 
                 const typeBg = isLate ? colors.warningSoft : colors.accentSoft;
@@ -471,13 +935,16 @@ export default function AttendanceScreen() {
                     {!!cr.reviewed_by_name && (
                       <View style={styles.reviewBox}>
                         <Text style={styles.reviewMetaText}>
-                          Reviewed by <Text style={{ fontWeight: '600', color: colors.text }}>{cr.reviewed_by_name}</Text>
-                          {cr.reviewed_at ? ` on ${new Date(cr.reviewed_at).toLocaleDateString()}` : ''}
+                          Reviewed by{' '}
+                          <Text style={{ fontWeight: '600', color: colors.text }}>
+                            {cr.reviewed_by_name}
+                          </Text>
+                          {cr.reviewed_at
+                            ? ` on ${new Date(cr.reviewed_at).toLocaleDateString()}`
+                            : ''}
                         </Text>
                         {!!cr.review_notes && (
-                          <Text style={styles.reviewNotesText}>
-                            &ldquo;{cr.review_notes}&rdquo;
-                          </Text>
+                          <Text style={styles.reviewNotesText}>&ldquo;{cr.review_notes}&rdquo;</Text>
                         )}
                       </View>
                     )}
@@ -528,12 +995,13 @@ export default function AttendanceScreen() {
                   ? colors.warningSoft
                   : colors.dangerSoft;
                 const badgeColor = isApproved
-                  ? (mode === 'dark' ? colors.success : '#047857')
+                  ? greenText
                   : isPending
                   ? colors.warning
                   : colors.danger;
 
-                const actionIcon = r.action === 'ENROLL' ? '👤' : r.action === 'IN' ? '📥' : '📤';
+                const actionIcon =
+                  r.action === 'ENROLL' ? '👤' : r.action === 'IN' ? '📥' : '📤';
 
                 return (
                   <View key={r.id} style={styles.card}>
@@ -572,7 +1040,7 @@ export default function AttendanceScreen() {
                 <Text style={styles.emptyIcon}>📸</Text>
                 <Text style={styles.emptyTitle}>No Photo Logs</Text>
                 <Text style={styles.emptySubtitle}>
-                  Photo captures submitted during check-in, check-out, or enrollment will appear here.
+                  Login face verification and enrollment captures will appear here.
                 </Text>
               </View>
             )}
@@ -604,6 +1072,7 @@ const createStyles = (c: AppColors) =>
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
+      gap: 10,
     },
     pageTitle: {
       fontSize: 22,
@@ -632,7 +1101,7 @@ const createStyles = (c: AppColors) =>
       padding: 16,
       borderWidth: 1,
       borderColor: c.border,
-      gap: 14,
+      gap: 12,
       shadowColor: '#000',
       shadowOffset: { width: 0, height: 2 },
       shadowOpacity: 0.05,
@@ -643,9 +1112,10 @@ const createStyles = (c: AppColors) =>
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
+      gap: 8,
     },
     todayLabel: {
-      fontSize: 11,
+      fontSize: 10.5,
       fontWeight: '800',
       color: c.muted,
       letterSpacing: 0.8,
@@ -675,38 +1145,37 @@ const createStyles = (c: AppColors) =>
     timeCol: {
       flex: 1,
       alignItems: 'center',
-      gap: 3,
+      gap: 2,
     },
     timeColLabel: {
       fontSize: 10,
-      fontWeight: '700',
+      fontWeight: '800',
       color: c.muted,
       letterSpacing: 0.5,
+    },
+    timeColSubHint: {
+      fontSize: 9.5,
+      color: c.placeholder,
     },
     timeColValue: {
       fontSize: 14,
       fontWeight: '700',
       color: c.text,
+      marginTop: 2,
     },
     timeDivider: {
       width: 1,
-      height: 26,
+      height: 34,
       backgroundColor: c.border,
+    },
+    netHoursCaption: {
+      fontSize: 12,
+      color: c.muted,
+      textAlign: 'center',
     },
     actionButtonsRow: {
       flexDirection: 'row',
       gap: 10,
-    },
-    primaryPunchBtn: {
-      flex: 1,
-      backgroundColor: c.primary,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 8,
-      paddingVertical: 14,
-      borderRadius: 12,
-      minHeight: 48,
     },
     punchInBtn: {
       flex: 1,
@@ -715,33 +1184,25 @@ const createStyles = (c: AppColors) =>
       alignItems: 'center',
       justifyContent: 'center',
       gap: 6,
-      paddingVertical: 13,
+      paddingVertical: 12,
       borderRadius: 12,
-      minHeight: 48,
+      minHeight: 46,
     },
     punchOutBtn: {
       flex: 1,
-      backgroundColor: c.orangeSoft,
+      backgroundColor: c.surfaceMuted,
       borderWidth: 1,
-      borderColor: c.orange,
+      borderColor: c.border,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
       gap: 6,
-      paddingVertical: 13,
+      paddingVertical: 12,
       borderRadius: 12,
-      minHeight: 48,
-    },
-    punchBtnDone: {
-      opacity: 0.65,
+      minHeight: 46,
     },
     punchBtnIcon: {
-      fontSize: 16,
-    },
-    punchBtnText: {
-      color: c.onPrimary,
-      fontWeight: '700',
-      fontSize: 14,
+      fontSize: 15,
     },
     punchInText: {
       color: c.onPrimary,
@@ -749,40 +1210,128 @@ const createStyles = (c: AppColors) =>
       fontSize: 13.5,
     },
     punchOutText: {
-      color: c.orange,
+      color: c.text,
       fontWeight: '700',
       fontSize: 13.5,
     },
-    guidanceNotice: {
-      fontSize: 11.5,
-      color: c.muted,
-      textAlign: 'center',
-      lineHeight: 16,
-    },
-    metricsRow: {
-      flexDirection: 'row',
-      gap: 10,
-    },
-    metricCard: {
-      flex: 1,
+    summarySectionCard: {
       backgroundColor: c.surface,
+      borderRadius: 18,
+      padding: 15,
       borderWidth: 1,
       borderColor: c.border,
-      borderRadius: 14,
+      gap: 12,
+    },
+    summaryTitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 8,
+    },
+    summaryRateBadge: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: c.accent,
+    },
+    monthPillsRow: {
+      flexDirection: 'row',
+      gap: 8,
+      paddingVertical: 2,
+    },
+    monthPill: {
+      paddingHorizontal: 12,
+      paddingVertical: 7,
+      borderRadius: 20,
+      backgroundColor: c.surfaceMuted,
+      borderWidth: 1,
+      borderColor: c.border,
+    },
+    monthPillActive: {
+      backgroundColor: c.primary,
+      borderColor: c.primary,
+    },
+    monthPillText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: c.muted,
+    },
+    monthPillTextActive: {
+      color: c.onPrimary,
+    },
+    kpiGrid: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    kpiTile: {
+      flexBasis: '31%',
+      flexGrow: 1,
+      backgroundColor: c.surfaceMuted,
+      borderRadius: 12,
       paddingVertical: 10,
       paddingHorizontal: 8,
       alignItems: 'center',
+      borderWidth: 1,
+      borderColor: c.border,
       gap: 2,
     },
-    metricNumber: {
-      fontSize: 18,
+    kpiValue: {
+      fontSize: 20,
       fontWeight: '800',
       color: c.text,
     },
-    metricLabel: {
-      fontSize: 11,
-      fontWeight: '600',
+    kpiLabel: {
+      fontSize: 11.5,
+      fontWeight: '700',
+      color: c.text,
+    },
+    kpiSub: {
+      fontSize: 9.5,
       color: c.muted,
+      textAlign: 'center',
+    },
+    allMonthsTableWrap: {
+      borderTopWidth: 1,
+      borderTopColor: c.border,
+      paddingTop: 12,
+      gap: 8,
+    },
+    allMonthsTitle: {
+      fontSize: 13,
+      fontWeight: '800',
+      color: c.text,
+      marginBottom: 2,
+    },
+    monthBreakdownCard: {
+      backgroundColor: c.surfaceMuted,
+      borderRadius: 12,
+      padding: 12,
+      borderWidth: 1,
+      borderColor: c.border,
+      gap: 6,
+    },
+    monthBreakdownHeader: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+    },
+    monthBreakdownName: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: c.text,
+    },
+    monthBreakdownHours: {
+      fontSize: 12.5,
+      fontWeight: '800',
+    },
+    monthMiniStatsRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 10,
+    },
+    monthMiniStat: {
+      fontSize: 11.5,
+      fontWeight: '700',
     },
     segmentedContainer: {
       flexDirection: 'row',
@@ -802,17 +1351,42 @@ const createStyles = (c: AppColors) =>
       backgroundColor: c.surface,
       shadowColor: '#000',
       shadowOffset: { width: 0, height: 1 },
-      shadowOpacity: 0.1,
+      shadowOpacity: 0.08,
       shadowRadius: 2,
-      elevation: 2,
+      elevation: 1,
     },
     segmentBtnText: {
-      fontSize: 11.5,
-      fontWeight: '600',
+      fontSize: 12,
+      fontWeight: '700',
     },
     segmentBtnTextActive: {
-      color: c.primary,
-      fontWeight: '700',
+      color: c.text,
+    },
+    filterChipsRow: {
+      flexDirection: 'row',
+      gap: 8,
+      paddingBottom: 2,
+    },
+    filterChip: {
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 16,
+      backgroundColor: c.surface,
+      borderWidth: 1,
+      borderColor: c.border,
+    },
+    filterChipActive: {
+      backgroundColor: c.accentSoft,
+      borderColor: c.accent,
+    },
+    filterChipText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: c.muted,
+    },
+    filterChipTextActive: {
+      color: c.accent,
+      fontWeight: '800',
     },
     card: {
       backgroundColor: c.surface,
@@ -826,9 +1400,10 @@ const createStyles = (c: AppColors) =>
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
+      gap: 8,
     },
     cardDateTitle: {
-      fontSize: 14,
+      fontSize: 14.5,
       fontWeight: '700',
       color: c.text,
     },
@@ -837,9 +1412,9 @@ const createStyles = (c: AppColors) =>
       color: c.muted,
     },
     statusBadge: {
-      paddingHorizontal: 8,
-      paddingVertical: 3,
-      borderRadius: 8,
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: 10,
     },
     statusBadgeText: {
       fontSize: 11,
@@ -847,14 +1422,14 @@ const createStyles = (c: AppColors) =>
     },
     recordTimeRow: {
       flexDirection: 'row',
-      gap: 8,
-      marginTop: 2,
+      backgroundColor: c.surfaceMuted,
+      borderRadius: 12,
+      paddingVertical: 10,
+      paddingHorizontal: 8,
     },
     timeBlock: {
       flex: 1,
-      backgroundColor: c.surfaceMuted,
-      padding: 8,
-      borderRadius: 10,
+      alignItems: 'center',
       gap: 2,
     },
     timeBlockLabel: {
@@ -864,36 +1439,62 @@ const createStyles = (c: AppColors) =>
       letterSpacing: 0.4,
     },
     timeBlockValue: {
-      fontSize: 12.5,
-      fontWeight: '600',
+      fontSize: 13,
+      fontWeight: '700',
       color: c.text,
+    },
+    rowSubNote: {
+      fontSize: 11.5,
+      color: c.muted,
+    },
+    emptyCard: {
+      backgroundColor: c.surface,
+      borderRadius: 16,
+      padding: 28,
+      borderWidth: 1,
+      borderColor: c.border,
+      alignItems: 'center',
+      gap: 6,
+    },
+    emptyIcon: {
+      fontSize: 28,
+    },
+    emptyTitle: {
+      fontSize: 16,
+      fontWeight: '700',
+      color: c.text,
+    },
+    emptySubtitle: {
+      fontSize: 13,
+      color: c.muted,
+      textAlign: 'center',
+      lineHeight: 18,
     },
     requestsActionBar: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      marginTop: 2,
     },
     sectionHeading: {
-      fontSize: 15,
-      fontWeight: '700',
+      fontSize: 15.5,
+      fontWeight: '800',
       color: c.text,
     },
     newRequestBtn: {
       backgroundColor: c.primary,
-      paddingHorizontal: 12,
-      paddingVertical: 7,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
       borderRadius: 10,
     },
     newRequestBtnText: {
       color: c.onPrimary,
-      fontSize: 12,
+      fontSize: 12.5,
       fontWeight: '700',
     },
     typeBadge: {
-      paddingHorizontal: 8,
+      paddingHorizontal: 9,
       paddingVertical: 4,
-      borderRadius: 6,
+      borderRadius: 8,
       borderWidth: 1,
     },
     typeBadgeText: {
@@ -906,8 +1507,8 @@ const createStyles = (c: AppColors) =>
     },
     reasonBox: {
       backgroundColor: c.surfaceMuted,
-      padding: 10,
       borderRadius: 10,
+      padding: 10,
     },
     reasonText: {
       fontSize: 13,
@@ -915,33 +1516,31 @@ const createStyles = (c: AppColors) =>
       lineHeight: 18,
     },
     reviewBox: {
-      padding: 10,
-      borderRadius: 10,
-      backgroundColor: c.surfaceMuted,
-      borderWidth: 1,
-      borderColor: c.border,
-      gap: 3,
+      borderTopWidth: 1,
+      borderTopColor: c.border,
+      paddingTop: 8,
+      gap: 4,
     },
     reviewMetaText: {
-      fontSize: 11,
+      fontSize: 11.5,
       color: c.muted,
     },
     reviewNotesText: {
-      fontSize: 12,
+      fontSize: 12.5,
       color: c.text,
       fontStyle: 'italic',
     },
     cancelLink: {
-      alignSelf: 'flex-start',
+      alignSelf: 'flex-end',
       paddingVertical: 4,
     },
     cancelLinkText: {
-      fontSize: 12,
-      fontWeight: '600',
+      fontSize: 12.5,
+      fontWeight: '700',
       color: c.danger,
     },
     photoActionTitle: {
-      fontSize: 13.5,
+      fontSize: 14,
       fontWeight: '700',
       color: c.text,
     },
@@ -951,37 +1550,11 @@ const createStyles = (c: AppColors) =>
     },
     photoReviewBox: {
       backgroundColor: c.surfaceMuted,
-      padding: 8,
-      borderRadius: 8,
+      borderRadius: 10,
+      padding: 10,
     },
     photoReviewNote: {
-      fontSize: 12,
-      color: c.secondary,
-    },
-    emptyCard: {
-      backgroundColor: c.surface,
-      borderRadius: 16,
-      borderWidth: 1,
-      borderColor: c.border,
-      paddingVertical: 36,
-      paddingHorizontal: 20,
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 6,
-    },
-    emptyIcon: {
-      fontSize: 32,
-      marginBottom: 2,
-    },
-    emptyTitle: {
-      fontSize: 15,
-      fontWeight: '700',
-      color: c.text,
-    },
-    emptySubtitle: {
       fontSize: 12.5,
-      color: c.muted,
-      textAlign: 'center',
-      lineHeight: 18,
+      color: c.text,
     },
   });

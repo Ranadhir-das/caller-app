@@ -94,7 +94,12 @@ export default function NoticesScreen() {
     <SafeAreaView style={styles.container}>
       <View style={styles.header}>
         <AnimatedBackButton onPress={() => router.back()} />
-        <Text style={styles.title}>Notices</Text>
+        <View style={styles.headerTextWrap}>
+          <Text style={styles.title} numberOfLines={2}>Notices</Text>
+          <Text style={styles.headerSubtitle} numberOfLines={1}>
+            Company broadcasts &amp; announcements
+          </Text>
+        </View>
       </View>
 
       {loading ? (
@@ -114,8 +119,10 @@ export default function NoticesScreen() {
             <View style={[styles.card, String(item.id) === noticeId && { borderColor: colors.accent, borderWidth: 2 }]}>
               <View style={styles.cardHeader}>
                 <Text style={styles.cardTitle}>{item.title}</Text>
-                <View style={styles.badge}>
-                  <Text style={styles.badgeText}>{item.audience}</Text>
+                <View style={styles.cardSubHeaderRow}>
+                  <View style={styles.badge}>
+                    <Text style={styles.badgeText}>{item.audience}</Text>
+                  </View>
                 </View>
               </View>
               <Text style={styles.body}>{item.body}</Text>
@@ -191,23 +198,69 @@ export default function NoticesScreen() {
 const makeStyles = (c: AppColors) =>
   StyleSheet.create({
     container: { flex: 1, backgroundColor: c.background },
-    header: { flexDirection: "row", alignItems: "center", gap: 12, padding: 16 },
-    title: { fontSize: 20, fontWeight: "700", color: c.text },
+    header: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 12,
+      paddingHorizontal: 16,
+      paddingVertical: 14,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: c.border,
+    },
+    headerTextWrap: { flex: 1, minWidth: 0 },
+    title: { fontSize: 20, fontWeight: "800", color: c.text, flexShrink: 1 },
+    headerSubtitle: { fontSize: 12, color: c.muted, marginTop: 1 },
     subtitle: { fontSize: 13, color: c.muted, textAlign: "center", marginTop: 40 },
-    list: { padding: 16, gap: 12 },
+    list: { padding: 14, paddingBottom: 32, gap: 12 },
     card: {
       backgroundColor: c.surface,
       borderWidth: 1,
       borderColor: c.border,
-      borderRadius: 14,
-      padding: 14,
+      borderRadius: 16,
+      padding: 15,
       gap: 10,
+      width: "100%",
     },
-    cardHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start", gap: 10 },
-    cardTitle: { flex: 1, fontSize: 15, fontWeight: "700", color: c.text },
-    badge: { backgroundColor: c.surfaceMuted, borderRadius: 8, paddingVertical: 3, paddingHorizontal: 8 },
-    badgeText: { fontSize: 10, fontWeight: "600", color: c.accent },
-    body: { fontSize: 13, lineHeight: 20, color: c.text },
+    cardHeader: {
+      flexDirection: "column",
+      alignItems: "stretch",
+      gap: 8,
+      width: "100%",
+      minWidth: 0,
+    },
+    cardTitle: {
+      width: "100%",
+      flexShrink: 1,
+      fontSize: 16,
+      lineHeight: 22,
+      fontWeight: "800",
+      color: c.text,
+    },
+    cardSubHeaderRow: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      alignItems: "center",
+      gap: 6,
+      width: "100%",
+    },
+    badge: {
+      backgroundColor: c.surfaceMuted,
+      borderWidth: 1,
+      borderColor: c.border,
+      borderRadius: 8,
+      paddingVertical: 4,
+      paddingHorizontal: 9,
+      maxWidth: "100%",
+      flexShrink: 1,
+    },
+    badgeText: {
+      fontSize: 11,
+      lineHeight: 15,
+      fontWeight: "600",
+      color: c.accent,
+      flexShrink: 1,
+    },
+    body: { fontSize: 13.5, lineHeight: 20, color: c.text, flexShrink: 1 },
     meta: { fontSize: 11, color: c.muted },
     attachmentsContainer: {
       marginTop: 4,

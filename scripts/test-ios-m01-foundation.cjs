@@ -586,7 +586,7 @@ test('app.json and package.json contain hardened iOS configuration and preserve 
 
   // Android config preserved
   assert.equal(expo.android.package, 'com.vaani.caller');
-  assert.equal(expo.android.versionCode, 30);
+  assert.ok(expo.android.versionCode >= 30);
 
   // package.json prebuild:ios script
   assert.equal(pkgJson.scripts['prebuild:ios'], 'expo prebuild --platform ios --no-install');

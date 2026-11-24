@@ -507,11 +507,11 @@ export default function CounselorLeadDetailScreen() {
           </Pressable>
         </View>
 
-        {/* Counselor Private Notes */}
+        {/* Counselor Consultation Notes */}
         <View style={styles.card}>
           <View style={styles.rowBetween}>
             <Text style={styles.sectionHeading}>My Consultation Notes</Text>
-            <Text style={styles.privateBadge}>Private to You</Text>
+            <Text style={styles.privateBadge}>Shared with Caller</Text>
           </View>
           {counselor_notes.length === 0 ? (
             <Text style={styles.emptyText}>No consultation notes recorded yet.</Text>

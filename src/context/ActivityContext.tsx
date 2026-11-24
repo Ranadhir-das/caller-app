@@ -78,6 +78,7 @@ export function ActivityProvider({ children }: { children: React.ReactNode }) {
 
   const mutatingRef = useRef(false);
   const activeRef = useRef(true);
+  const workReportThresholdPingRef = useRef<string | null>(null);
 
   // Sync state from server response
   const applyServerResponse = useCallback((res: CurrentActivityResponse) => {
@@ -218,6 +219,16 @@ export function ActivityProvider({ children }: { children: React.ReactNode }) {
       clearInterval(timer);
     };
   }, [hasActiveSession, session?.status, currentBreak]);
+
+  // Trigger authoritative backend check once when live net work time reaches 7h 45m (27,900s)
+  useEffect(() => {
+    const WORK_REPORT_REMINDER_SECONDS = 7 * 3600 + 45 * 60;
+    if (!token || !hasActiveSession || !session?.date) return;
+    if (elapsedNet < WORK_REPORT_REMINDER_SECONDS) return;
+    if (workReportThresholdPingRef.current === session.date) return;
+    workReportThresholdPingRef.current = session.date;
+    void activityApi.getCurrentActivity(token).catch(() => {});
+  }, [token, hasActiveSession, session?.date, elapsedNet]);
 
   // Start shift action
   const startShift = useCallback(

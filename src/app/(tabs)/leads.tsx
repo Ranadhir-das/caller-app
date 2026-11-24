@@ -28,7 +28,7 @@ import { AvailableLead, Lead } from '@/types';
 import { ApiError } from '@/services/api';
 import { isNotifiedLeadAvailable } from '@/services/notificationRouting';
 
-type FilterType = 'all' | Lead['status'];
+type FilterType = 'all' | 'counselor_forwarded' | Lead['status'];
 type TabType = 'assigned' | 'available';
 
 function formatLeadTime(dateString?: string): string {
@@ -117,6 +117,7 @@ export default function LeadsScreen() {
 
   const filters: { id: FilterType; label: string }[] = [
     { id: 'all', label: 'All' },
+    { id: 'counselor_forwarded', label: 'With Counselor' },
     { id: 'pending', label: 'Pending' },
     { id: 'interested', label: 'Interested' },
     { id: 'not_interested', label: 'Not Interested' },
@@ -142,11 +143,15 @@ export default function LeadsScreen() {
       const matchesSearch =
         !search ||
         item.name.toLowerCase().includes(search) ||
-        item.phone.includes(search);
+        item.phone.includes(search) ||
+        Boolean(item.counselorProgress?.counselor_name?.toLowerCase().includes(search));
 
       const matchesFilter =
-        selectedFilter === 'all' ||
-        item.status === selectedFilter;
+        selectedFilter === 'all'
+          ? true
+          : selectedFilter === 'counselor_forwarded'
+          ? Boolean(item.counselorProgress?.is_forwarded || (item.counselorProgress?.notes_count ?? 0) > 0)
+          : item.status === selectedFilter;
 
       return matchesSearch && matchesFilter;
     });
@@ -235,6 +240,55 @@ export default function LeadsScreen() {
           </Text>
 
           <Text style={styles.phone}>{maskPhoneNumber(item.phone)}</Text>
+
+          {item.counselorProgress ? (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginTop: 6 }}>
+              <View
+                style={{
+                  backgroundColor:
+                    item.counselorProgress.contact_status === 'CONTACTED'
+                      ? (mode === 'dark' ? '#0B2A27' : '#E6F4F1')
+                      : item.counselorProgress.contact_status === 'CONTACTED_BY_MESSAGE'
+                      ? (mode === 'dark' ? '#1E1B4B' : '#EEF2FF')
+                      : colors.warningSoft,
+                  paddingHorizontal: 7,
+                  paddingVertical: 2,
+                  borderRadius: 6,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: '700',
+                    color:
+                      item.counselorProgress.contact_status === 'CONTACTED'
+                        ? '#0F766E'
+                        : item.counselorProgress.contact_status === 'CONTACTED_BY_MESSAGE'
+                        ? '#6366F1'
+                        : colors.warning,
+                  }}
+                  numberOfLines={1}
+                >
+                  🎓 {item.counselorProgress.counselor_name || 'Counselor'} •{' '}
+                  {item.counselorProgress.contact_status === 'CONTACTED'
+                    ? 'Contacted'
+                    : item.counselorProgress.contact_status === 'CONTACTED_BY_MESSAGE'
+                    ? 'Contacted via Message'
+                    : 'Pending'}
+                </Text>
+              </View>
+              {item.counselorProgress.notes_count > 0 ? (
+                <Text style={{ fontSize: 10.5, fontWeight: '600', color: colors.muted }}>
+                  📝 {item.counselorProgress.notes_count} {item.counselorProgress.notes_count === 1 ? 'note' : 'notes'}
+                </Text>
+              ) : null}
+              {item.counselorProgress.admission_request_status_display ? (
+                <Text style={{ fontSize: 10.5, fontWeight: '700', color: colors.accent }}>
+                  • Adm: {item.counselorProgress.admission_request_status_display}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
         </View>
 
         <View
@@ -512,6 +566,8 @@ export default function LeadsScreen() {
                 const isSelected = selectedFilter === filter.id;
                 const count = filter.id === 'all'
                   ? leads.length
+                  : filter.id === 'counselor_forwarded'
+                  ? leads.filter((l) => Boolean(l.counselorProgress?.is_forwarded || (l.counselorProgress?.notes_count ?? 0) > 0)).length
                   : leads.filter((l) => l.status === filter.id).length;
 
                 return (

@@ -29,6 +29,86 @@ export type CreateAttendanceRequestPayload = {
   session_id?: string | number | null;
 };
 
+export type EmployeeShiftDayRecord = {
+  id: number;
+  date: string;
+  date_formatted?: string;
+  weekday_short?: string;
+  month?: string;
+  status: string;
+  status_code?: string;
+  status_label?: string;
+  checked_in: string | null;
+  checked_out: string | null;
+  in_time?: string | null;
+  out_time?: string | null;
+  in_time_formatted?: string;
+  out_time_formatted?: string;
+  total_hours_seconds?: number;
+  total_hours?: number;
+  total_hours_formatted?: string;
+  net_work_seconds?: number;
+  net_work_hours?: number;
+  net_work_formatted?: string;
+  break_seconds?: number;
+  break_formatted?: string;
+  has_active_shift?: boolean;
+  is_today?: boolean;
+  exception_status?: string | null;
+  notes?: string;
+};
+
+export type EmployeeAttendanceSummaryBucket = {
+  present: number;
+  full_shift: number;
+  short_shift: number;
+  active_shift: number;
+  missing_checkout: number;
+  absent: number;
+  holiday: number;
+  sunday: number;
+  leave: number;
+  not_started?: number;
+  total_days: number;
+  eligible_working_days: number;
+  attendance_pct: number;
+  total_shift_seconds: number;
+  total_shift_hours: number;
+  total_shift_formatted: string;
+  total_net_seconds: number;
+  total_net_hours: number;
+  total_net_formatted: string;
+  total_break_seconds: number;
+  total_break_formatted: string;
+  months_count?: number;
+};
+
+export type EmployeeMonthAttendanceSummary = EmployeeAttendanceSummaryBucket & {
+  month: string;
+  label: string;
+  short_label: string;
+};
+
+export type EmployeeAttendanceOverview = {
+  effective_start_date: string;
+  current_month: string;
+  today_shift: EmployeeShiftDayRecord | null;
+  all_months: EmployeeAttendanceSummaryBucket;
+  months: EmployeeMonthAttendanceSummary[];
+  daily_records: EmployeeShiftDayRecord[];
+};
+
+export async function getEmployeeAttendanceOverview(
+  token: string,
+  month?: string,
+): Promise<EmployeeAttendanceOverview> {
+  const query = month ? `?month=${encodeURIComponent(month)}` : '';
+  return apiRequest<EmployeeAttendanceOverview>(
+    `/mobile/employee/attendance-overview/${query}`,
+    { token },
+  );
+}
+
 export async function getAttendanceRequests(
   token: string,
   status?: string,
