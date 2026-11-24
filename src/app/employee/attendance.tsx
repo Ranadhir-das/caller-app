@@ -8,6 +8,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -130,6 +131,10 @@ export default function AttendanceScreen() {
   const { token } = useAuth();
   const { colors, mode } = useAppTheme();
   const styles = useAppStyles(createStyles);
+  const { width: windowWidth, fontScale } = useWindowDimensions();
+  const isCompactWidth = windowWidth < 360 || fontScale >= 1.2;
+  const isVeryNarrow = windowWidth < 340 || fontScale >= 1.25;
+  const kpiColumns = isCompactWidth ? 2 : 3;
   const { data, refreshing, load, cancelAttendanceRequest } = useEmployeeWorkspace();
   const {
     session,
@@ -374,6 +379,72 @@ export default function AttendanceScreen() {
   const blueText = mode === 'dark' ? '#60A5FA' : '#1D4ED8';
   const purpleText = mode === 'dark' ? '#C084FC' : '#7E22CE';
 
+  const kpiRows = useMemo(() => {
+    const items: Array<{
+      key: string;
+      value: string | number;
+      valueColor: string;
+      isDuration?: boolean;
+      label: string;
+      sub: string;
+      filter?: DayStatusFilter;
+    }> = [
+      {
+        key: 'present',
+        value: activeSummaryBucket.present,
+        valueColor: greenText,
+        label: 'Attendance',
+        sub: `Full ${activeSummaryBucket.full_shift} • Short ${activeSummaryBucket.short_shift}`,
+        filter: 'PRESENT',
+      },
+      {
+        key: 'absent',
+        value: activeSummaryBucket.absent,
+        valueColor: colors.danger,
+        label: 'Absent',
+        sub: 'Unexcused days',
+        filter: 'ABSENT',
+      },
+      {
+        key: 'holiday',
+        value: activeSummaryBucket.holiday,
+        valueColor: blueText,
+        label: 'Holiday',
+        sub: 'Company holidays',
+        filter: 'HOLIDAY',
+      },
+      {
+        key: 'sunday',
+        value: activeSummaryBucket.sunday,
+        valueColor: purpleText,
+        label: 'Sunday',
+        sub: 'Weekly offs',
+        filter: 'SUNDAY',
+      },
+      {
+        key: 'leave',
+        value: activeSummaryBucket.leave,
+        valueColor: colors.orange,
+        label: 'Leave',
+        sub: 'Approved leaves',
+        filter: 'LEAVE',
+      },
+      {
+        key: 'shift_hours',
+        value: activeSummaryBucket.total_shift_formatted,
+        valueColor: colors.primary,
+        isDuration: true,
+        label: 'Shift Hours',
+        sub: `Net ${activeSummaryBucket.total_net_formatted}`,
+      },
+    ];
+    const rows: Array<typeof items> = [];
+    for (let i = 0; i < items.length; i += kpiColumns) {
+      rows.push(items.slice(i, i + kpiColumns));
+    }
+    return rows;
+  }, [activeSummaryBucket, greenText, blueText, purpleText, colors.danger, colors.orange, colors.primary, kpiColumns]);
+
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView
@@ -388,8 +459,13 @@ export default function AttendanceScreen() {
       >
         {/* Header */}
         <View style={styles.headerRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.pageTitle}>Attendance &amp; Shifts</Text>
+          <View style={styles.headerTitleWrap}>
+            <Text
+              style={[styles.pageTitle, isCompactWidth && styles.pageTitleCompact]}
+              numberOfLines={2}
+            >
+              Attendance &amp; Shifts
+            </Text>
             <Text style={styles.pageSubtitle}>{formatDateLong(todayDate)}</Text>
           </View>
           {overview?.all_months ? (
@@ -402,7 +478,12 @@ export default function AttendanceScreen() {
                 },
               ]}
             >
-              <Text style={[styles.enrollmentBadgeText, { color: colors.primary }]}>
+              <Text
+                style={[styles.enrollmentBadgeText, { color: colors.primary }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.85}
+              >
                 {overview.all_months.attendance_pct}% Attendance
               </Text>
             </View>
@@ -412,7 +493,7 @@ export default function AttendanceScreen() {
         {/* ================= 1. TODAY'S SHIFT STATUS CARD ================= */}
         <View style={styles.todayCard}>
           <View style={styles.todayCardHeader}>
-            <View style={{ gap: 2, flex: 1 }}>
+            <View style={styles.todayDateWrap}>
               <Text style={styles.todayLabel}>TODAY&apos;S SHIFT</Text>
               <Text style={styles.todayDateText}>{formatDateLong(todayDate)}</Text>
             </View>
@@ -426,25 +507,84 @@ export default function AttendanceScreen() {
           {/* Shift Start / Shift End / Total Hours Grid */}
           <View style={styles.timeGrid}>
             <View style={styles.timeCol}>
-              <Text style={styles.timeColLabel}>IN TIME</Text>
-              <Text style={styles.timeColSubHint}>Shift Start</Text>
-              <Text style={styles.timeColValue}>{todayInDisplay}</Text>
+              <Text
+                style={styles.timeColLabel}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}
+              >
+                IN TIME
+              </Text>
+              <Text
+                style={styles.timeColSubHint}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}
+              >
+                Shift Start
+              </Text>
+              <Text
+                style={styles.timeColValue}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.72}
+              >
+                {todayInDisplay}
+              </Text>
             </View>
             <View style={styles.timeDivider} />
             <View style={styles.timeCol}>
-              <Text style={styles.timeColLabel}>OUT TIME</Text>
-              <Text style={styles.timeColSubHint}>Shift End</Text>
-              <Text style={styles.timeColValue}>{todayOutDisplay}</Text>
+              <Text
+                style={styles.timeColLabel}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}
+              >
+                OUT TIME
+              </Text>
+              <Text
+                style={styles.timeColSubHint}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}
+              >
+                Shift End
+              </Text>
+              <Text
+                style={styles.timeColValue}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.72}
+              >
+                {todayOutDisplay}
+              </Text>
             </View>
             <View style={styles.timeDivider} />
             <View style={styles.timeCol}>
-              <Text style={styles.timeColLabel}>TOTAL HOURS</Text>
-              <Text style={styles.timeColSubHint}>Start → End</Text>
+              <Text
+                style={styles.timeColLabel}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}
+              >
+                TOTAL HOURS
+              </Text>
+              <Text
+                style={styles.timeColSubHint}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.75}
+              >
+                Start → End
+              </Text>
               <Text
                 style={[
                   styles.timeColValue,
                   { color: colors.primary, fontWeight: '800' },
                 ]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.72}
               >
                 {todayTotalHoursDisplay}
               </Text>
@@ -459,29 +599,47 @@ export default function AttendanceScreen() {
           ) : null}
 
           {/* Shift Controls Row */}
-          <View style={styles.actionButtonsRow}>
+          <View style={[styles.actionButtonsRow, isVeryNarrow && styles.actionButtonsStack]}>
             {liveSessionIsToday ? (
               <Pressable
                 accessibilityRole="button"
                 onPress={() => router.push('/activity' as never)}
-                style={styles.punchInBtn}
+                style={[styles.punchInBtn, isVeryNarrow && styles.actionBtnFullWidth]}
               >
                 <Text style={styles.punchBtnIcon}>⏱️</Text>
-                <Text style={styles.punchInText}>Manage / End Shift</Text>
+                <Text
+                  style={styles.punchInText}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.78}
+                >
+                  Manage Shift
+                </Text>
               </Pressable>
             ) : !hasShiftEndedToday ? (
               <Pressable
                 accessibilityRole="button"
                 disabled={shiftMutating}
                 onPress={handleStartShiftPress}
-                style={[styles.punchInBtn, shiftMutating && { opacity: 0.6 }]}
+                style={[
+                  styles.punchInBtn,
+                  isVeryNarrow && styles.actionBtnFullWidth,
+                  shiftMutating && { opacity: 0.6 },
+                ]}
               >
                 {shiftMutating ? (
                   <ActivityIndicator color={colors.onPrimary} size="small" />
                 ) : (
                   <>
                     <Text style={styles.punchBtnIcon}>▶</Text>
-                    <Text style={styles.punchInText}>Start Shift</Text>
+                    <Text
+                      style={styles.punchInText}
+                      numberOfLines={1}
+                      adjustsFontSizeToFit
+                      minimumFontScale={0.78}
+                    >
+                      Start Shift
+                    </Text>
                   </>
                 )}
               </Pressable>
@@ -489,20 +647,34 @@ export default function AttendanceScreen() {
               <Pressable
                 accessibilityRole="button"
                 onPress={() => router.push('/activity' as never)}
-                style={styles.punchInBtn}
+                style={[styles.punchInBtn, isVeryNarrow && styles.actionBtnFullWidth]}
               >
                 <Text style={styles.punchBtnIcon}>📋</Text>
-                <Text style={styles.punchInText}>Shift Timeline</Text>
+                <Text
+                  style={styles.punchInText}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.78}
+                >
+                  Shift Timeline
+                </Text>
               </Pressable>
             )}
 
             <Pressable
               accessibilityRole="button"
               onPress={() => setRequestModalVisible(true)}
-              style={styles.punchOutBtn}
+              style={[styles.punchOutBtn, isVeryNarrow && styles.actionBtnFullWidth]}
             >
               <Text style={styles.punchBtnIcon}>⏰</Text>
-              <Text style={styles.punchOutText}>Shift Request</Text>
+              <Text
+                style={styles.punchOutText}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.78}
+              >
+                Shift Request
+              </Text>
             </Pressable>
           </View>
         </View>
@@ -510,10 +682,19 @@ export default function AttendanceScreen() {
         {/* ================= 2. MONTH / ALL-MONTHS SELECTOR & BREAKDOWN ================= */}
         <View style={styles.summarySectionCard}>
           <View style={styles.summaryTitleRow}>
-            <Text style={styles.sectionHeading}>{activeScopeTitle}</Text>
-            <Text style={styles.summaryRateBadge}>
-              {activeSummaryBucket.attendance_pct}% Present
+            <Text style={[styles.sectionHeading, styles.summaryHeading]}>
+              {activeScopeTitle}
             </Text>
+            <View style={[styles.summaryRatePill, { backgroundColor: colors.accentSoft }]}>
+              <Text
+                style={styles.summaryRateBadge}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.85}
+              >
+                {activeSummaryBucket.attendance_pct}% Present
+              </Text>
+            </View>
           </View>
 
           {/* Month Selector Pills */}
@@ -557,89 +738,69 @@ export default function AttendanceScreen() {
             })}
           </ScrollView>
 
-          {/* 6-Card Meaningful Attendance Breakdown */}
+          {/* 6-Card Meaningful Attendance Breakdown (Responsive 3x2 / 2x3 Rows) */}
           <View style={styles.kpiGrid}>
-            <Pressable
-              style={styles.kpiTile}
-              onPress={() => {
-                setActiveTab('records');
-                setStatusFilter(statusFilter === 'PRESENT' ? 'ALL' : 'PRESENT');
-              }}
-            >
-              <Text style={[styles.kpiValue, { color: greenText }]}>
-                {activeSummaryBucket.present}
-              </Text>
-              <Text style={styles.kpiLabel}>Attendance</Text>
-              <Text style={styles.kpiSub}>
-                Full {activeSummaryBucket.full_shift} • Short {activeSummaryBucket.short_shift}
-              </Text>
-            </Pressable>
+            {kpiRows.map((row, rowIdx) => (
+              <View key={`kpi-row-${rowIdx}`} style={styles.kpiRow}>
+                {row.map((item) => {
+                  const isFiltered = Boolean(item.filter && statusFilter === item.filter);
+                  const tileContent = (
+                    <>
+                      <Text
+                        style={[
+                          styles.kpiValue,
+                          item.isDuration && styles.kpiValueDuration,
+                          { color: item.valueColor },
+                        ]}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.62}
+                      >
+                        {item.value}
+                      </Text>
+                      <Text
+                        style={styles.kpiLabel}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                        minimumFontScale={0.8}
+                      >
+                        {item.label}
+                      </Text>
+                      <Text style={styles.kpiSub} numberOfLines={2}>
+                        {item.sub}
+                      </Text>
+                    </>
+                  );
 
-            <Pressable
-              style={styles.kpiTile}
-              onPress={() => {
-                setActiveTab('records');
-                setStatusFilter(statusFilter === 'ABSENT' ? 'ALL' : 'ABSENT');
-              }}
-            >
-              <Text style={[styles.kpiValue, { color: colors.danger }]}>
-                {activeSummaryBucket.absent}
-              </Text>
-              <Text style={styles.kpiLabel}>Absent</Text>
-              <Text style={styles.kpiSub}>Unexcused days</Text>
-            </Pressable>
+                  if (!item.filter) {
+                    return (
+                      <View key={item.key} style={styles.kpiTile}>
+                        {tileContent}
+                      </View>
+                    );
+                  }
 
-            <Pressable
-              style={styles.kpiTile}
-              onPress={() => {
-                setActiveTab('records');
-                setStatusFilter(statusFilter === 'HOLIDAY' ? 'ALL' : 'HOLIDAY');
-              }}
-            >
-              <Text style={[styles.kpiValue, { color: blueText }]}>
-                {activeSummaryBucket.holiday}
-              </Text>
-              <Text style={styles.kpiLabel}>Holiday</Text>
-              <Text style={styles.kpiSub}>Company holidays</Text>
-            </Pressable>
-
-            <Pressable
-              style={styles.kpiTile}
-              onPress={() => {
-                setActiveTab('records');
-                setStatusFilter(statusFilter === 'SUNDAY' ? 'ALL' : 'SUNDAY');
-              }}
-            >
-              <Text style={[styles.kpiValue, { color: purpleText }]}>
-                {activeSummaryBucket.sunday}
-              </Text>
-              <Text style={styles.kpiLabel}>Sunday</Text>
-              <Text style={styles.kpiSub}>Weekly offs</Text>
-            </Pressable>
-
-            <Pressable
-              style={styles.kpiTile}
-              onPress={() => {
-                setActiveTab('records');
-                setStatusFilter(statusFilter === 'LEAVE' ? 'ALL' : 'LEAVE');
-              }}
-            >
-              <Text style={[styles.kpiValue, { color: colors.orange }]}>
-                {activeSummaryBucket.leave}
-              </Text>
-              <Text style={styles.kpiLabel}>Leave</Text>
-              <Text style={styles.kpiSub}>Approved leaves</Text>
-            </Pressable>
-
-            <View style={styles.kpiTile}>
-              <Text style={[styles.kpiValue, { color: colors.primary, fontSize: 16 }]}>
-                {activeSummaryBucket.total_shift_formatted}
-              </Text>
-              <Text style={styles.kpiLabel}>Shift Hours</Text>
-              <Text style={styles.kpiSub}>
-                Net {activeSummaryBucket.total_net_formatted}
-              </Text>
-            </View>
+                  return (
+                    <Pressable
+                      key={item.key}
+                      style={[
+                        styles.kpiTile,
+                        isFiltered && {
+                          borderColor: item.valueColor,
+                          backgroundColor: colors.surface,
+                        },
+                      ]}
+                      onPress={() => {
+                        setActiveTab('records');
+                        setStatusFilter(statusFilter === item.filter ? 'ALL' : item.filter!);
+                      }}
+                    >
+                      {tileContent}
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ))}
           </View>
 
           {/* All Months Side-by-Side Breakdown Cards */}
@@ -657,7 +818,9 @@ export default function AttendanceScreen() {
                   style={styles.monthBreakdownCard}
                 >
                   <View style={styles.monthBreakdownHeader}>
-                    <Text style={styles.monthBreakdownName}>{m.label}</Text>
+                    <Text style={styles.monthBreakdownName} numberOfLines={2}>
+                      {m.label}
+                    </Text>
                     <Text style={[styles.monthBreakdownHours, { color: colors.primary }]}>
                       {m.total_shift_formatted} ›
                     </Text>
@@ -697,6 +860,9 @@ export default function AttendanceScreen() {
                 styles.segmentBtnText,
                 activeTab === 'records' ? styles.segmentBtnTextActive : { color: colors.muted },
               ]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.75}
             >
               📅 Days ({filteredDailyRecords.length})
             </Text>
@@ -712,6 +878,9 @@ export default function AttendanceScreen() {
                 styles.segmentBtnText,
                 activeTab === 'requests' ? styles.segmentBtnTextActive : { color: colors.muted },
               ]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.75}
             >
               ⏰ Requests ({requests.length})
             </Text>
@@ -727,6 +896,9 @@ export default function AttendanceScreen() {
                 styles.segmentBtnText,
                 activeTab === 'photos' ? styles.segmentBtnTextActive : { color: colors.muted },
               ]}
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.75}
             >
               📸 Photos ({photoRequests.length})
             </Text>
@@ -811,7 +983,7 @@ export default function AttendanceScreen() {
                 return (
                   <View key={`${r.date}-${r.id}`} style={styles.card}>
                     <View style={styles.cardHeaderRow}>
-                      <View style={{ gap: 2, flex: 1 }}>
+                      <View style={styles.cardDateWrap}>
                         <Text style={styles.cardDateTitle}>{formatDateLong(r.date)}</Text>
                         <Text style={styles.cardDateSub}>{r.date}</Text>
                       </View>
@@ -824,20 +996,58 @@ export default function AttendanceScreen() {
 
                     <View style={styles.recordTimeRow}>
                       <View style={styles.timeBlock}>
-                        <Text style={styles.timeBlockLabel}>IN TIME</Text>
-                        <Text style={styles.timeBlockValue}>{rowInStr}</Text>
+                        <Text
+                          style={styles.timeBlockLabel}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.75}
+                        >
+                          IN TIME
+                        </Text>
+                        <Text
+                          style={styles.timeBlockValue}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.72}
+                        >
+                          {rowInStr}
+                        </Text>
                       </View>
                       <View style={styles.timeBlock}>
-                        <Text style={styles.timeBlockLabel}>OUT TIME</Text>
-                        <Text style={styles.timeBlockValue}>{rowOutStr}</Text>
+                        <Text
+                          style={styles.timeBlockLabel}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.75}
+                        >
+                          OUT TIME
+                        </Text>
+                        <Text
+                          style={styles.timeBlockValue}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.72}
+                        >
+                          {rowOutStr}
+                        </Text>
                       </View>
                       <View style={styles.timeBlock}>
-                        <Text style={styles.timeBlockLabel}>TOTAL HOURS</Text>
+                        <Text
+                          style={styles.timeBlockLabel}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.75}
+                        >
+                          TOTAL HOURS
+                        </Text>
                         <Text
                           style={[
                             styles.timeBlockValue,
                             { color: colors.primary, fontWeight: '800' },
                           ]}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                          minimumFontScale={0.72}
                         >
                           {rowTotalStr}
                         </Text>
@@ -873,7 +1083,9 @@ export default function AttendanceScreen() {
         {activeTab === 'requests' && (
           <View style={{ gap: 12 }}>
             <View style={styles.requestsActionBar}>
-              <Text style={styles.sectionHeading}>Late &amp; Early Requests</Text>
+              <Text style={[styles.sectionHeading, styles.summaryHeading]}>
+                Late &amp; Early Requests
+              </Text>
               <Pressable
                 accessibilityRole="button"
                 style={styles.newRequestBtn}
@@ -1006,7 +1218,7 @@ export default function AttendanceScreen() {
                 return (
                   <View key={r.id} style={styles.card}>
                     <View style={styles.cardHeaderRow}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      <View style={styles.photoTitleWrap}>
                         <Text style={{ fontSize: 18 }}>{actionIcon}</Text>
                         <Text style={styles.photoActionTitle}>
                           {r.action === 'ENROLL'
@@ -1066,19 +1278,29 @@ const createStyles = (c: AppColors) =>
     content: {
       padding: 16,
       gap: 14,
-      paddingBottom: 110,
+      paddingBottom: 120,
     },
     headerRow: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
-      gap: 10,
+      flexWrap: 'wrap',
+      gap: 8,
+    },
+    headerTitleWrap: {
+      flexGrow: 1,
+      flexShrink: 1,
+      minWidth: 160,
     },
     pageTitle: {
       fontSize: 22,
       fontWeight: '800',
       color: c.text,
       letterSpacing: -0.3,
+      flexShrink: 1,
+    },
+    pageTitleCompact: {
+      fontSize: 20,
     },
     pageSubtitle: {
       fontSize: 13,
@@ -1090,6 +1312,8 @@ const createStyles = (c: AppColors) =>
       paddingVertical: 5,
       borderRadius: 20,
       borderWidth: 1,
+      flexShrink: 0,
+      maxWidth: '100%',
     },
     enrollmentBadgeText: {
       fontSize: 11.5,
@@ -1107,12 +1331,20 @@ const createStyles = (c: AppColors) =>
       shadowOpacity: 0.05,
       shadowRadius: 6,
       elevation: 2,
+      overflow: 'hidden',
     },
     todayCardHeader: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
+      flexWrap: 'wrap',
       gap: 8,
+    },
+    todayDateWrap: {
+      gap: 2,
+      flexGrow: 1,
+      flexShrink: 1,
+      minWidth: 130,
     },
     todayLabel: {
       fontSize: 10.5,
@@ -1129,10 +1361,13 @@ const createStyles = (c: AppColors) =>
       paddingHorizontal: 10,
       paddingVertical: 4,
       borderRadius: 14,
+      flexShrink: 1,
+      maxWidth: '100%',
     },
     statusPillText: {
       fontSize: 11.5,
       fontWeight: '700',
+      flexShrink: 1,
     },
     timeGrid: {
       flexDirection: 'row',
@@ -1140,10 +1375,12 @@ const createStyles = (c: AppColors) =>
       backgroundColor: c.surfaceMuted,
       borderRadius: 14,
       paddingVertical: 12,
-      paddingHorizontal: 8,
+      paddingHorizontal: 6,
     },
     timeCol: {
       flex: 1,
+      minWidth: 0,
+      paddingHorizontal: 4,
       alignItems: 'center',
       gap: 2,
     },
@@ -1151,17 +1388,20 @@ const createStyles = (c: AppColors) =>
       fontSize: 10,
       fontWeight: '800',
       color: c.muted,
-      letterSpacing: 0.5,
+      letterSpacing: 0.4,
+      textAlign: 'center',
     },
     timeColSubHint: {
       fontSize: 9.5,
       color: c.placeholder,
+      textAlign: 'center',
     },
     timeColValue: {
       fontSize: 14,
       fontWeight: '700',
       color: c.text,
       marginTop: 2,
+      textAlign: 'center',
     },
     timeDivider: {
       width: 1,
@@ -1172,47 +1412,66 @@ const createStyles = (c: AppColors) =>
       fontSize: 12,
       color: c.muted,
       textAlign: 'center',
+      lineHeight: 17,
     },
     actionButtonsRow: {
       flexDirection: 'row',
       gap: 10,
     },
+    actionButtonsStack: {
+      flexDirection: 'column',
+    },
+    actionBtnFullWidth: {
+      flex: 0,
+      width: '100%',
+    },
     punchInBtn: {
       flex: 1,
+      minWidth: 0,
       backgroundColor: c.primary,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
-      gap: 6,
+      gap: 5,
       paddingVertical: 12,
+      paddingHorizontal: 10,
       borderRadius: 12,
       minHeight: 46,
+      overflow: 'hidden',
     },
     punchOutBtn: {
       flex: 1,
+      minWidth: 0,
       backgroundColor: c.surfaceMuted,
       borderWidth: 1,
       borderColor: c.border,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
-      gap: 6,
+      gap: 5,
       paddingVertical: 12,
+      paddingHorizontal: 10,
       borderRadius: 12,
       minHeight: 46,
+      overflow: 'hidden',
     },
     punchBtnIcon: {
-      fontSize: 15,
+      fontSize: 14,
+      flexShrink: 0,
     },
     punchInText: {
       color: c.onPrimary,
       fontWeight: '700',
-      fontSize: 13.5,
+      fontSize: 13,
+      flexShrink: 1,
+      textAlign: 'center',
     },
     punchOutText: {
       color: c.text,
       fontWeight: '700',
-      fontSize: 13.5,
+      fontSize: 13,
+      flexShrink: 1,
+      textAlign: 'center',
     },
     summarySectionCard: {
       backgroundColor: c.surface,
@@ -1221,15 +1480,29 @@ const createStyles = (c: AppColors) =>
       borderWidth: 1,
       borderColor: c.border,
       gap: 12,
+      overflow: 'hidden',
     },
     summaryTitleRow: {
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
+      flexWrap: 'wrap',
       gap: 8,
     },
+    summaryHeading: {
+      flexGrow: 1,
+      flexShrink: 1,
+      minWidth: 0,
+    },
+    summaryRatePill: {
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: 12,
+      flexShrink: 0,
+      maxWidth: '100%',
+    },
     summaryRateBadge: {
-      fontSize: 12,
+      fontSize: 11.5,
       fontWeight: '700',
       color: c.accent,
     },
@@ -1259,36 +1532,50 @@ const createStyles = (c: AppColors) =>
       color: c.onPrimary,
     },
     kpiGrid: {
+      gap: 8,
+    },
+    kpiRow: {
       flexDirection: 'row',
-      flexWrap: 'wrap',
+      alignItems: 'stretch',
       gap: 8,
     },
     kpiTile: {
-      flexBasis: '31%',
-      flexGrow: 1,
+      flex: 1,
+      minWidth: 0,
       backgroundColor: c.surfaceMuted,
       borderRadius: 12,
-      paddingVertical: 10,
-      paddingHorizontal: 8,
+      paddingVertical: 11,
+      paddingHorizontal: 6,
       alignItems: 'center',
+      justifyContent: 'center',
       borderWidth: 1,
       borderColor: c.border,
-      gap: 2,
+      gap: 3,
+      overflow: 'hidden',
     },
     kpiValue: {
       fontSize: 20,
       fontWeight: '800',
       color: c.text,
+      textAlign: 'center',
+      width: '100%',
+    },
+    kpiValueDuration: {
+      fontSize: 17,
     },
     kpiLabel: {
       fontSize: 11.5,
       fontWeight: '700',
       color: c.text,
+      textAlign: 'center',
+      width: '100%',
     },
     kpiSub: {
       fontSize: 9.5,
+      lineHeight: 13,
       color: c.muted,
       textAlign: 'center',
+      width: '100%',
     },
     allMonthsTableWrap: {
       borderTopWidth: 1,
@@ -1314,20 +1601,27 @@ const createStyles = (c: AppColors) =>
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: 8,
     },
     monthBreakdownName: {
       fontSize: 14,
       fontWeight: '700',
       color: c.text,
+      flexGrow: 1,
+      flexShrink: 1,
+      minWidth: 0,
     },
     monthBreakdownHours: {
       fontSize: 12.5,
       fontWeight: '800',
+      flexShrink: 0,
     },
     monthMiniStatsRow: {
       flexDirection: 'row',
       flexWrap: 'wrap',
-      gap: 10,
+      columnGap: 10,
+      rowGap: 4,
     },
     monthMiniStat: {
       fontSize: 11.5,
@@ -1342,7 +1636,9 @@ const createStyles = (c: AppColors) =>
     },
     segmentBtn: {
       flex: 1,
-      paddingVertical: 8,
+      minWidth: 0,
+      paddingVertical: 9,
+      paddingHorizontal: 4,
       alignItems: 'center',
       justifyContent: 'center',
       borderRadius: 10,
@@ -1356,8 +1652,9 @@ const createStyles = (c: AppColors) =>
       elevation: 1,
     },
     segmentBtnText: {
-      fontSize: 12,
+      fontSize: 11.5,
       fontWeight: '700',
+      textAlign: 'center',
     },
     segmentBtnTextActive: {
       color: c.text,
@@ -1395,12 +1692,20 @@ const createStyles = (c: AppColors) =>
       borderWidth: 1,
       borderColor: c.border,
       gap: 10,
+      overflow: 'hidden',
     },
     cardHeaderRow: {
       flexDirection: 'row',
-      alignItems: 'center',
+      alignItems: 'flex-start',
       justifyContent: 'space-between',
+      flexWrap: 'wrap',
       gap: 8,
+    },
+    cardDateWrap: {
+      gap: 2,
+      flexGrow: 1,
+      flexShrink: 1,
+      minWidth: 130,
     },
     cardDateTitle: {
       fontSize: 14.5,
@@ -1415,20 +1720,27 @@ const createStyles = (c: AppColors) =>
       paddingHorizontal: 9,
       paddingVertical: 4,
       borderRadius: 10,
+      flexShrink: 1,
+      maxWidth: '100%',
+      alignSelf: 'flex-start',
     },
     statusBadgeText: {
       fontSize: 11,
       fontWeight: '700',
+      flexShrink: 1,
     },
     recordTimeRow: {
       flexDirection: 'row',
+      alignItems: 'center',
       backgroundColor: c.surfaceMuted,
       borderRadius: 12,
       paddingVertical: 10,
-      paddingHorizontal: 8,
+      paddingHorizontal: 6,
     },
     timeBlock: {
       flex: 1,
+      minWidth: 0,
+      paddingHorizontal: 4,
       alignItems: 'center',
       gap: 2,
     },
@@ -1437,15 +1749,18 @@ const createStyles = (c: AppColors) =>
       fontWeight: '700',
       color: c.muted,
       letterSpacing: 0.4,
+      textAlign: 'center',
     },
     timeBlockValue: {
       fontSize: 13,
       fontWeight: '700',
       color: c.text,
+      textAlign: 'center',
     },
     rowSubNote: {
       fontSize: 11.5,
       color: c.muted,
+      lineHeight: 16,
     },
     emptyCard: {
       backgroundColor: c.surface,
@@ -1474,6 +1789,8 @@ const createStyles = (c: AppColors) =>
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'space-between',
+      flexWrap: 'wrap',
+      gap: 8,
     },
     sectionHeading: {
       fontSize: 15.5,
@@ -1485,6 +1802,7 @@ const createStyles = (c: AppColors) =>
       paddingHorizontal: 14,
       paddingVertical: 8,
       borderRadius: 10,
+      flexShrink: 0,
     },
     newRequestBtnText: {
       color: c.onPrimary,
@@ -1496,10 +1814,13 @@ const createStyles = (c: AppColors) =>
       paddingVertical: 4,
       borderRadius: 8,
       borderWidth: 1,
+      flexShrink: 1,
+      maxWidth: '100%',
     },
     typeBadgeText: {
       fontSize: 11.5,
       fontWeight: '700',
+      flexShrink: 1,
     },
     requestDate: {
       fontSize: 12.5,
@@ -1539,10 +1860,19 @@ const createStyles = (c: AppColors) =>
       fontWeight: '700',
       color: c.danger,
     },
+    photoTitleWrap: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 8,
+      flexGrow: 1,
+      flexShrink: 1,
+      minWidth: 140,
+    },
     photoActionTitle: {
       fontSize: 14,
       fontWeight: '700',
       color: c.text,
+      flexShrink: 1,
     },
     photoTimestamp: {
       fontSize: 12,

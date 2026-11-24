@@ -120,6 +120,12 @@ check('employee/attendance.tsx displays Shift Start IN TIME, Shift End OUT TIME,
     !attScreen.includes("photo('IN')") && !attScreen.includes("photo('OUT')"),
     'Deprecated 410 photo check-in/out buttons must not be rendered on attendance.tsx',
   );
+  // Responsive layout safeguards preventing button/header/KPI overflow on narrow phones
+  assert.ok(attScreen.includes('useWindowDimensions'), 'Expected responsive dimension hooks');
+  assert.ok(attScreen.includes('summaryHeading'), 'Expected flexShrink/minWidth on summary title');
+  assert.ok(attScreen.includes('kpiRow'), 'Expected equal-width row grid for KPI tiles');
+  assert.ok(attScreen.includes('adjustsFontSizeToFit'), 'Expected auto-fitting single-line metrics/buttons');
+  assert.ok(!attScreen.includes('Manage / End Shift'), 'Overly wide Manage / End Shift label must be replaced with Manage Shift');
 });
 
 // ---------------------------------------------------------------------------

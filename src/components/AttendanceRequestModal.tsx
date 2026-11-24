@@ -247,6 +247,9 @@ export function AttendanceRequestModal({
                       fontWeight: '700',
                     },
                   ]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.78}
                 >
                   ⏰ Late Arrival
                 </Text>
@@ -272,6 +275,9 @@ export function AttendanceRequestModal({
                       fontWeight: '700',
                     },
                   ]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.78}
                 >
                   🚪 Early Shift End
                 </Text>
@@ -344,7 +350,14 @@ export function AttendanceRequestModal({
                 style={[styles.button, styles.cancelButton]}
                 onPress={onClose}
               >
-                <Text style={styles.cancelButtonText}>Cancel</Text>
+                <Text
+                  style={styles.cancelButtonText}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}
+                >
+                  Cancel
+                </Text>
               </Pressable>
 
               <Pressable
@@ -360,7 +373,14 @@ export function AttendanceRequestModal({
                 {submitting ? (
                   <ActivityIndicator size="small" color={colors.onPrimary} />
                 ) : (
-                  <Text style={[styles.submitButtonText, { color: colors.onPrimary }]}>Submit Request</Text>
+                  <Text
+                    style={[styles.submitButtonText, { color: colors.onPrimary }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.8}
+                  >
+                    Submit Request
+                  </Text>
                 )}
               </Pressable>
             </View>
@@ -421,6 +441,7 @@ const createStyles = (c: AppColors) =>
     },
     typeOption: {
       flex: 1,
+      minWidth: 0,
       paddingVertical: 10,
       paddingHorizontal: 8,
       borderRadius: 10,
@@ -465,7 +486,9 @@ const createStyles = (c: AppColors) =>
     },
     button: {
       flex: 1,
+      minWidth: 0,
       paddingVertical: 12,
+      paddingHorizontal: 10,
       borderRadius: 10,
       alignItems: 'center',
       justifyContent: 'center',
