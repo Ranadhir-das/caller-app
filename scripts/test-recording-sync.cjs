@@ -350,6 +350,33 @@ test('uploadStagedRecordingFile accepts AMR/MP3/M4A and confirms server-transcod
   assert.equal(res.uploadedFileSize, 24576);
 });
 
+test('matches real ODialer contact-name MP3 filename (Tuhina Di-2611251229.mp3) with zero phone digits', () => {
+  const started = new Date(2026, 10, 25, 12, 29, 0);
+  const ended = new Date(2026, 10, 25, 12, 29, 34);
+  const call = {
+    callId: 109,
+    phone: '9876543210',
+    leadName: 'Student',
+    startedAt: started.toISOString(),
+    endedAt: ended.toISOString(),
+    durationSeconds: 34,
+  };
+  const candidates = [
+    {
+      uri: 'content://media/external/audio/media/1000097402',
+      name: 'Tuhina Di-2611251229.mp3',
+      size: 562320,
+      lastModified: ended.getTime() + 3000,
+      mimeType: 'audio/mpeg',
+      folderName: 'Music/Recordings/Call Recordings',
+      durationMs: 28116,
+    },
+  ];
+  const match = matcher.findBestRecordingForCall(call, candidates, new Set(), [call]);
+  assert.ok(match);
+  assert.equal(match.file.uri, 'content://media/external/audio/media/1000097402');
+});
+
 test('legacy microphone call recorder stays disabled to guarantee zero calling lag', () => {
   const policy = loadTs('src/services/recordingPolicy.ts');
   assert.equal(policy.AUTO_CALL_RECORDING_ENABLED, false);

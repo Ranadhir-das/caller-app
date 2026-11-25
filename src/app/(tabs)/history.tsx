@@ -1,9 +1,12 @@
 import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeContext';
 import { router } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import {
+  ActivityIndicator,
+  Alert,
   FlatList,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -15,15 +18,55 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { maskPhoneNumber } from '@/utils/phoneMask';
 
+import { useAuth } from '@/context/AuthContext';
 import { useLeads } from '@/context/LeadContext';
 import { CallHistory } from '@/types';
+import {
+  enableZeroFolderAutoSync,
+  getRecordingSyncSnapshot,
+  subscribeRecordingSync,
+  syncAllRecordingsNow,
+} from '@/services/recordingSyncEngine';
+import { isRecordingSyncNativeAvailable } from '../../../modules/recording-sync/src';
 
 type FilterType = 'all' | CallHistory['outcome'];
 
 export default function HistoryScreen() {
   const styles = useAppStyles(createStyles);
   const { colors, mode } = useAppTheme();
-  const { callHistory } = useLeads();
+  const { user, token } = useAuth();
+  const { callHistory, refresh } = useLeads();
+  const [recSnap, setRecSnap] = useState(() => getRecordingSyncSnapshot());
+
+  useEffect(() => {
+    return subscribeRecordingSync(() => setRecSnap(getRecordingSyncSnapshot()));
+  }, []);
+
+  const handleQuickSyncRecordings = async () => {
+    if (!user || !token || recSnap.busy) return;
+    try {
+      if (!recSnap.syncReady) {
+        const res = await enableZeroFolderAutoSync(user.id);
+        if (!res.granted) {
+          router.push('/recording-sync' as never);
+          return;
+        }
+      }
+      const result = await syncAllRecordingsNow({ userId: user.id, token });
+      void refresh().catch(() => {});
+      if (result.skippedReason) {
+        Alert.alert('Recording Sync', result.skippedReason);
+      } else {
+        const msg =
+          result.uploaded > 0
+            ? `Synced ${result.uploaded} recording(s) to CRM.`
+            : 'All recent recordings are already synced.';
+        Alert.alert('Recording Sync', msg);
+      }
+    } catch (err) {
+      Alert.alert('Sync Failed', err instanceof Error ? err.message : 'Please try again.');
+    }
+  };
 
   const [searchText, setSearchText] = useState('');
   const [selectedFilter, setSelectedFilter] =
@@ -281,6 +324,7 @@ export default function HistoryScreen() {
             </Text>
             <Text style={styles.phone}>
               {item.isExternal ? 'Direct Call' : 'Lead Call'} • {item.durationSeconds ?? 0}s
+              {item.hasRecording ? ' • 🎙️ Synced' : ''}
             </Text>
           </View>
 
@@ -379,14 +423,35 @@ export default function HistoryScreen() {
           </Text>
         </View>
 
-        <Pressable
-          style={styles.addEnquiryButton}
-          onPress={() => router.push('/incoming-enquiry' as never)}
-          accessibilityRole="button"
-          accessibilityLabel="Add Incoming Enquiry"
-        >
-          <Text style={styles.addEnquiryButtonText}>+ Enquiry</Text>
-        </Pressable>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          {Platform.OS === 'android' && isRecordingSyncNativeAvailable() ? (
+            <Pressable
+              style={[styles.addEnquiryButton, { backgroundColor: colors.surfaceMuted, borderWidth: 1, borderColor: colors.border }]}
+              onPress={() => void handleQuickSyncRecordings()}
+              onLongPress={() => router.push('/recording-sync' as never)}
+              disabled={recSnap.busy}
+              accessibilityRole="button"
+              accessibilityLabel="Sync Call Recordings"
+            >
+              {recSnap.busy ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <Text style={[styles.addEnquiryButtonText, { color: colors.text }]}>
+                  🔄 Sync{recSnap.pendingCount > 0 ? ` (${recSnap.pendingCount})` : ''}
+                </Text>
+              )}
+            </Pressable>
+          ) : null}
+
+          <Pressable
+            style={styles.addEnquiryButton}
+            onPress={() => router.push('/incoming-enquiry' as never)}
+            accessibilityRole="button"
+            accessibilityLabel="Add Incoming Enquiry"
+          >
+            <Text style={styles.addEnquiryButtonText}>+ Enquiry</Text>
+          </Pressable>
+        </View>
       </View>
 
       {/* Search */}

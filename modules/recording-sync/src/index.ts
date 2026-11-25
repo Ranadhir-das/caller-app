@@ -1,4 +1,4 @@
-import { Platform } from 'react-native';
+import { PermissionsAndroid, Platform } from 'react-native';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 
 export type BrandFamily = 'samsung' | 'oplus' | 'xiaomi' | 'vivo' | 'other';
@@ -17,6 +17,7 @@ export type DeviceRecordingProfile = {
   hasGoogleDialer: boolean;
   hasMiuiRecorder: boolean;
   hasVivoDialer: boolean;
+  hasAudioPermission?: boolean;
   suggestedRelativePaths: string[];
 };
 
@@ -61,6 +62,9 @@ export type SharedAudioIntent = {
 };
 
 type RecordingSyncNative = {
+  hasAudioReadPermission(): boolean;
+  getRequiredAudioPermissionName(): string;
+  scanMediaStoreCallRecordings(minModifiedMs: number, maxResults: number): Promise<ScannedRecordingFile[]>;
   pickRecordingFolder(initialRelativePath?: string | null): Promise<PickedFolderResult | null>;
   pickAudioFile(): Promise<ScannedRecordingFile | null>;
   checkFolderAccess(treeUri: string): Promise<FolderAccessResult>;
@@ -75,6 +79,7 @@ type RecordingSyncNative = {
   getInitialSharedAudio(): Promise<SharedAudioIntent | null>;
   clearSharedAudio(): Promise<boolean>;
   openPlayStoreApp(packageName: string): Promise<boolean>;
+  openCallRecordingSettings(): Promise<boolean>;
   openDefaultDialerSettings(): Promise<boolean>;
   addListener?(eventName: 'onAudioShared', listener: (event: SharedAudioIntent) => void): { remove: () => void };
 };
@@ -84,6 +89,46 @@ const nativeModule: RecordingSyncNative | null =
 
 export function isRecordingSyncNativeAvailable(): boolean {
   return Platform.OS === 'android' && nativeModule !== null;
+}
+
+export function hasAudioReadPermission(): boolean {
+  if (!nativeModule || typeof nativeModule.hasAudioReadPermission !== 'function') return false;
+  try {
+    return nativeModule.hasAudioReadPermission();
+  } catch {
+    return false;
+  }
+}
+
+/** 1-tap standard Android audio permission (eliminates manual folder picking on all brands). */
+export async function requestAudioReadPermission(): Promise<boolean> {
+  if (Platform.OS !== 'android') return false;
+  if (hasAudioReadPermission()) return true;
+  const perm =
+    nativeModule?.getRequiredAudioPermissionName?.() ||
+    (Number(Platform.Version) >= 33
+      ? 'android.permission.READ_MEDIA_AUDIO'
+      : 'android.permission.READ_EXTERNAL_STORAGE');
+  try {
+    const res = await PermissionsAndroid.request(perm as Parameters<typeof PermissionsAndroid.request>[0], {
+      title: 'Enable Auto Call Recording Sync',
+      message:
+        'Allow Vaani to automatically find and sync your phone’s call recordings to CRM — no manual folder selection needed.',
+      buttonPositive: 'Allow',
+      buttonNegative: 'Cancel',
+    });
+    return res === PermissionsAndroid.RESULTS.GRANTED;
+  } catch {
+    return false;
+  }
+}
+
+export async function scanMediaStoreCallRecordings(
+  minModifiedMs: number,
+  maxResults = 80
+): Promise<ScannedRecordingFile[]> {
+  if (!nativeModule || typeof nativeModule.scanMediaStoreCallRecordings !== 'function') return [];
+  return nativeModule.scanMediaStoreCallRecordings(minModifiedMs, maxResults);
 }
 
 export async function pickRecordingFolder(initialRelativePath?: string | null): Promise<PickedFolderResult | null> {
@@ -137,6 +182,11 @@ export async function clearSharedAudio(): Promise<void> {
 export async function openPlayStoreApp(packageName: string): Promise<void> {
   if (!nativeModule) return;
   await nativeModule.openPlayStoreApp(packageName);
+}
+
+export async function openCallRecordingSettings(): Promise<void> {
+  if (!nativeModule || typeof nativeModule.openCallRecordingSettings !== 'function') return;
+  await nativeModule.openCallRecordingSettings();
 }
 
 export async function openDefaultDialerSettings(): Promise<void> {

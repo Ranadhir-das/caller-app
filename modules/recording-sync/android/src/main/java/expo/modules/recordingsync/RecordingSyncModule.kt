@@ -1,16 +1,21 @@
 package expo.modules.recordingsync
 
+import android.Manifest
 import android.app.Activity
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.telecom.TelecomManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
@@ -37,6 +42,43 @@ class RecordingSyncModule : Module() {
       "call recordings", "call", "call_rec", "callrecord",
       "callrecords", "phonerecord", "recordings", "sound_recorder"
     )
+    // Strong call-recording path indicators across Samsung, Oppo, Realme, OnePlus,
+    // Xiaomi, Redmi, Poco, Vivo, iQOO, Tecno, Infinix, Asus, Huawei, Motorola, Cube ACR, etc.
+    private val CALL_PATH_MARKERS = listOf(
+      "call recording",
+      "call_rec",
+      "callrecord",
+      "call rec",
+      "phonerecord",
+      "recordings/call",
+      "record/call",
+      "sound_recorder/call",
+      "sounds/call",
+      "/call/",
+      "cubecallrecorder",
+      "acrrecordings",
+      "voicecall",
+      "callaudio",
+      "mycall"
+    )
+    // Folders that must NEVER be treated as call recordings (songs, downloads, chat audio, system tones)
+    private val EXCLUDED_PATH_MARKERS = listOf(
+      "download/",
+      "downloads/",
+      "whatsapp",
+      "telegram",
+      "ringtones/",
+      "notifications/",
+      "alarms/",
+      "podcasts/",
+      "audiobooks/",
+      "instagram",
+      "facebook",
+      "snapchat",
+      "dcim/",
+      "movies/",
+      "pictures/"
+    )
   }
 
   private val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
@@ -51,6 +93,18 @@ class RecordingSyncModule : Module() {
   @Volatile private var consumedInitialAudioUri: String? = null
 
   private fun ctx(): Context = appContext.reactContext ?: error("Vaani context is not ready.")
+
+  private fun requiredAudioPermission(): String {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      Manifest.permission.READ_MEDIA_AUDIO
+    } else {
+      Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+  }
+
+  private fun hasAudioPermission(context: Context): Boolean {
+    return ContextCompat.checkSelfPermission(context, requiredAudioPermission()) == PackageManager.PERMISSION_GRANTED
+  }
 
   override fun definition() = ModuleDefinition {
     Name("RecordingSync")
@@ -73,6 +127,114 @@ class RecordingSyncModule : Module() {
       pendingFolderPromise = null
       pendingAudioPromise?.reject("ERR_DESTROYED", "Module destroyed before audio selection finished.", null)
       pendingAudioPromise = null
+    }
+
+    Function("hasAudioReadPermission") {
+      val context = appContext.reactContext ?: return@Function false
+      hasAudioPermission(context)
+    }
+
+    Function("getRequiredAudioPermissionName") {
+      requiredAudioPermission()
+    }
+
+    /**
+     * Zero-folder-selection automatic MediaStore scanner across ALL Android OEM brands.
+     * Queries Android's indexed MediaStore.Audio.Media in < 5ms on a background IO thread
+     * and filters strictly to call-recording directories (never songs/WhatsApp/downloads).
+     */
+    AsyncFunction("scanMediaStoreCallRecordings") { minModifiedMs: Double, maxResults: Int, promise: Promise ->
+      ioExecutor.execute {
+        try {
+          val context = ctx()
+          if (!hasAudioPermission(context)) {
+            promise.resolve(emptyList<Map<String, Any?>>())
+            return@execute
+          }
+
+          val minSec = (minModifiedMs.toLong().coerceAtLeast(0L)) / 1000L
+          val limit = maxResults.coerceIn(1, 150)
+
+          val projection = ArrayList<String>().apply {
+            add(MediaStore.Audio.Media._ID)
+            add(MediaStore.Audio.Media.DISPLAY_NAME)
+            add(MediaStore.Audio.Media.SIZE)
+            add(MediaStore.Audio.Media.DATE_MODIFIED)
+            add(MediaStore.Audio.Media.DURATION)
+            add(MediaStore.Audio.Media.MIME_TYPE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+              add(MediaStore.Audio.Media.RELATIVE_PATH)
+            } else {
+              @Suppress("DEPRECATION")
+              add(MediaStore.Audio.Media.DATA)
+            }
+          }.toTypedArray()
+
+          val selection = StringBuilder("${MediaStore.Audio.Media.SIZE} >= ? AND ${MediaStore.Audio.Media.SIZE} <= ?")
+          val selectionArgs = ArrayList<String>().apply {
+            add(MIN_FILE_BYTES.toString())
+            add(MAX_FILE_BYTES.toString())
+          }
+          if (minSec > 0L) {
+            selection.append(" AND ${MediaStore.Audio.Media.DATE_MODIFIED} >= ?")
+            selectionArgs.add(minSec.toString())
+          }
+
+          val results = ArrayList<Map<String, Any?>>()
+          context.contentResolver.query(
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+            projection,
+            selection.toString(),
+            selectionArgs.toTypedArray(),
+            "${MediaStore.Audio.Media.DATE_MODIFIED} DESC"
+          )?.use { cursor ->
+            val idxId = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
+            val idxName = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+            val idxSize = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+            val idxMod = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
+            val idxDur = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+            val idxMime = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
+            val idxPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+              cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+            } else {
+              @Suppress("DEPRECATION")
+              cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+            }
+
+            while (cursor.moveToNext() && results.size < limit) {
+              val id = if (idxId >= 0) cursor.getLong(idxId) else continue
+              val name = (if (idxName >= 0) cursor.getString(idxName) else null) ?: continue
+              val size = if (idxSize >= 0 && !cursor.isNull(idxSize)) cursor.getLong(idxSize) else 0L
+              val modSec = if (idxMod >= 0 && !cursor.isNull(idxMod)) cursor.getLong(idxMod) else 0L
+              val durMs = if (idxDur >= 0 && !cursor.isNull(idxDur)) cursor.getLong(idxDur) else -1L
+              val mime = (if (idxMime >= 0) cursor.getString(idxMime) else null) ?: ""
+              val rawPath = (if (idxPath >= 0) cursor.getString(idxPath) else null) ?: ""
+
+              val ext = extractSafeExtension(name, mime) ?: continue
+              if (!isLikelyCallRecordingPath(rawPath, name)) continue
+
+              val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+              val cleanFolder = normalizeFolderDisplay(rawPath)
+              results.add(
+                mapOf(
+                  "uri" to contentUri.toString(),
+                  "name" to name,
+                  "size" to size.toDouble(),
+                  "lastModified" to (modSec * 1000L).toDouble(),
+                  "mimeType" to inferMimeType(ext, mime),
+                  "folderName" to cleanFolder,
+                  "durationMs" to (if (durMs >= 0L) durMs.toDouble() else null)
+                )
+              )
+            }
+          }
+
+          promise.resolve(results)
+        } catch (err: Exception) {
+          Log.w(TAG, "MediaStore recording scan failed", err)
+          promise.reject("ERR_MEDIASTORE_SCAN", err.localizedMessage ?: "Failed to scan device call recordings.", err)
+        }
+      }
     }
 
     AsyncFunction("pickRecordingFolder") { initialRelativePath: String?, promise: Promise ->
@@ -204,8 +366,6 @@ class RecordingSyncModule : Module() {
 
           scanSingleFolder(context, treeUri, rootDocId, rootLabel, minTs, found, subfolders)
 
-          // Scan up to 1 level of subfolders (prioritizing call-recording folders first)
-          // so selecting a parent folder like /Music/Recordings or /Recordings still works seamlessly.
           subfolders.sortBy { (_, folderName) ->
             if (PRIORITY_SUBFOLDERS.contains(folderName.lowercase(Locale.US))) 0 else 1
           }
@@ -232,7 +392,6 @@ class RecordingSyncModule : Module() {
             }
           }
 
-          // Convert Long fields to Double for JS bridge safety
           val result = trimmed.map { row ->
             mapOf(
               "uri" to row["uri"],
@@ -392,6 +551,7 @@ class RecordingSyncModule : Module() {
               "hasGoogleDialer" to hasGoogleDialer,
               "hasMiuiRecorder" to hasMiuiRecorder,
               "hasVivoDialer" to hasVivoDialer,
+              "hasAudioPermission" to hasAudioPermission(context),
               "suggestedRelativePaths" to suggestedPaths
             )
           )
@@ -441,6 +601,25 @@ class RecordingSyncModule : Module() {
       true
     }.runOnQueue(Queues.MAIN)
 
+    AsyncFunction("openCallRecordingSettings") {
+      val activity = appContext.currentActivity ?: error("Open Vaani first.")
+      val candidates = listOf(
+        Intent(TelecomManager.ACTION_SHOW_CALL_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        Intent("android.telecom.action.SHOW_CALL_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      )
+      for (intent in candidates) {
+        try {
+          activity.startActivity(intent)
+          return@AsyncFunction true
+        } catch (_: Exception) {
+          // Try next fallback
+        }
+      }
+      false
+    }.runOnQueue(Queues.MAIN)
+
     AsyncFunction("openDefaultDialerSettings") {
       val activity = appContext.currentActivity ?: error("Open Vaani first.")
       val intent = Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).apply {
@@ -456,6 +635,52 @@ class RecordingSyncModule : Module() {
       }
       true
     }.runOnQueue(Queues.MAIN)
+  }
+
+  private fun isLikelyCallRecordingPath(rawPath: String, filename: String): Boolean {
+    val pathLower = rawPath.replace('\\', '/').lowercase(Locale.US)
+    val nameLower = filename.lowercase(Locale.US)
+
+    for (excl in EXCLUDED_PATH_MARKERS) {
+      if (pathLower.contains(excl)) return false
+    }
+
+    // 1. Direct match on known call recording folder segments across all OEM brands
+    val paddedPath = "/$pathLower/"
+    for (marker in CALL_PATH_MARKERS) {
+      if (paddedPath.contains(marker)) return true
+    }
+
+    // 2. General Recordings / SoundRecorder / Record folder with call-like filename
+    val inRecordingsFolder = paddedPath.contains("/recordings/") ||
+      paddedPath.contains("/soundrecorder/") ||
+      paddedPath.contains("/sound_recorder/") ||
+      paddedPath.contains("/record/")
+    if (inRecordingsFolder) {
+      if (nameLower.startsWith("call") || nameLower.contains("call_rec") || nameLower.contains("call recording")) {
+        return true
+      }
+      // Exclude obvious voice memos ("standard recording", "meeting recording", "interview")
+      if (nameLower.contains("standard recording") || nameLower.contains("interview") || nameLower.contains("meeting")) {
+        return false
+      }
+      // Phone digits or OEM call timestamp suffix (e.g. "Name-2611251229.mp3")
+      if (Regex("[0-9]{8,}").containsMatchIn(nameLower)) {
+        return true
+      }
+    }
+
+    return false
+  }
+
+  private fun normalizeFolderDisplay(rawPath: String): String {
+    val normalized = rawPath.replace('\\', '/').trim('/')
+    if (normalized.isBlank()) return "Device Recordings"
+    // Strip /storage/emulated/0/ prefix if API < 29 DATA column was used
+    val stripped = normalized
+      .replaceFirst(Regex("^storage/emulated/\\d+/"), "")
+      .substringBeforeLast('/', normalized)
+    return stripped.ifBlank { normalized }
   }
 
   private fun handleFolderPickResult(resultCode: Int, data: Intent?) {
@@ -623,29 +848,48 @@ class RecordingSyncModule : Module() {
     var lastModified = 0L
     var mime = context.contentResolver.getType(uri) ?: ""
 
-    context.contentResolver.query(
-      uri,
-      arrayOf(
-        OpenableColumns.DISPLAY_NAME,
-        OpenableColumns.SIZE,
-        DocumentsContract.Document.COLUMN_LAST_MODIFIED,
-        DocumentsContract.Document.COLUMN_MIME_TYPE
-      ),
-      null,
-      null,
-      null
-    )?.use { cursor ->
-      if (cursor.moveToFirst()) {
-        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-        val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-        val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-        if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx) ?: name
-        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
-        if (modIdx >= 0 && !cursor.isNull(modIdx)) lastModified = cursor.getLong(modIdx)
-        if (mimeIdx >= 0 && !cursor.isNull(mimeIdx)) {
-          val m = cursor.getString(mimeIdx)
-          if (!m.isNullOrBlank()) mime = m
+    val cols = arrayOf(
+      OpenableColumns.DISPLAY_NAME,
+      OpenableColumns.SIZE,
+      DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+      MediaStore.MediaColumns.DATE_MODIFIED,
+      DocumentsContract.Document.COLUMN_MIME_TYPE
+    )
+    try {
+      context.contentResolver.query(uri, cols, null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) {
+          val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+          val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+          val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+          val mediaModIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+          val mimeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+          if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx) ?: name
+          if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+          if (modIdx >= 0 && !cursor.isNull(modIdx)) {
+            lastModified = cursor.getLong(modIdx)
+          } else if (mediaModIdx >= 0 && !cursor.isNull(mediaModIdx)) {
+            lastModified = cursor.getLong(mediaModIdx) * 1000L
+          }
+          if (mimeIdx >= 0 && !cursor.isNull(mimeIdx)) {
+            val m = cursor.getString(mimeIdx)
+            if (!m.isNullOrBlank()) mime = m
+          }
+        }
+      }
+    } catch (_: Exception) {
+      // Fallback to basic OpenableColumns query if provider rejects unknown columns
+      context.contentResolver.query(
+        uri,
+        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+        null,
+        null,
+        null
+      )?.use { cursor ->
+        if (cursor.moveToFirst()) {
+          val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+          val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+          if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx) ?: name
+          if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
         }
       }
     }

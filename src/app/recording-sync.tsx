@@ -21,11 +21,14 @@ import {
   clearSharedAudio,
   getDeviceRecordingProfile,
   getInitialSharedAudio,
+  hasAudioReadPermission,
   isRecordingSyncNativeAvailable,
+  openCallRecordingSettings,
   openDefaultDialerSettings,
   openPlayStoreApp,
   pickAudioFile,
   pickRecordingFolder,
+  scanMediaStoreCallRecordings,
   scanRecordingFolder,
   type DeviceRecordingProfile,
   type ScannedRecordingFile,
@@ -37,6 +40,7 @@ import {
 } from '@/services/recordingSyncConfig';
 import {
   attachManualRecordingToCall,
+  enableZeroFolderAutoSync,
   getRecordingSyncSnapshot,
   refreshRecordingSyncSnapshot,
   subscribeRecordingSync,
@@ -81,10 +85,11 @@ export default function RecordingSyncScreen() {
 
   const [snap, setSnap] = useState<RecordingSyncSnapshot>(() => getRecordingSyncSnapshot());
   const [profile, setProfile] = useState<DeviceRecordingProfile | null>(null);
-  const [folderAccessible, setFolderAccessible] = useState<boolean | null>(null);
-  const [folderError, setFolderError] = useState<string | null>(null);
   const [previewFiles, setPreviewFiles] = useState<ScannedRecordingFile[] | null>(null);
   const [scanningPreview, setScanningPreview] = useState(false);
+  const [enabling, setEnabling] = useState(false);
+  const [showGuide, setShowGuide] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [sharedAudio, setSharedAudio] = useState<SharedAudioIntent | null>(null);
   const [attachingCallId, setAttachingCallId] = useState<number | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -108,16 +113,20 @@ export default function RecordingSyncScreen() {
       ]);
       if (devProfile) setProfile(devProfile);
       if (shared) setSharedAudio(shared);
-      if (nextSnap.config.folderUri) {
-        const access = await checkFolderAccess(nextSnap.config.folderUri).catch(() => ({
-          accessible: false,
-          reason: 'Unable to verify folder permission.',
-        }));
-        setFolderAccessible(access.accessible);
-        setFolderError(access.accessible ? null : access.reason || 'Folder access lost.');
-      } else {
-        setFolderAccessible(false);
-        setFolderError(null);
+
+      if (hasAudioReadPermission()) {
+        const recent = await scanMediaStoreCallRecordings(Date.now() - 14 * 24 * 3600 * 1000, 15).catch(() => []);
+        setPreviewFiles(recent);
+        if (recent[0]?.folderName && recent[0].folderName !== nextSnap.config.detectedFolderPath) {
+          await saveRecordingSyncConfig(user.id, { detectedFolderPath: recent[0].folderName });
+          await refreshRecordingSyncSnapshot(user.id);
+        }
+        // Only auto-expand brand help if no recordings were found yet
+        if (recent.length === 0 && !nextSnap.config.folderUri) {
+          setShowGuide(true);
+        }
+      } else if (!nextSnap.config.folderUri) {
+        setShowGuide(true);
       }
     }
   }, [user, nativeReady]);
@@ -137,7 +146,45 @@ export default function RecordingSyncScreen() {
     }
   };
 
-  const handleSelectFolder = async () => {
+  /** 1-Tap Zero-Folder Enable: asks only Android Audio Permission and auto-detects every OEM folder. */
+  const handleOneTapEnable = async () => {
+    if (!user || !nativeReady || enabling) return;
+    setEnabling(true);
+    try {
+      const res = await enableZeroFolderAutoSync(user.id);
+      if (!res.granted) {
+        Alert.alert(
+          'Audio Access Needed',
+          'Please allow audio access so Vaani can automatically find and sync your call recordings without manual folder selection.'
+        );
+        return;
+      }
+      setPreviewFiles(res.detectedFiles);
+      if (res.detectedFiles.length > 0) {
+        setShowGuide(false);
+        // Immediately sync any recent unrecorded calls in the background
+        if (token) {
+          void syncAllRecordingsNow({ userId: user.id, token }).then(() => refreshLeads().catch(() => {}));
+        }
+        Alert.alert(
+          'Auto-Sync Activated!',
+          `Auto-detected "${res.detectedFolder || 'Call Recordings'}" (${res.detectedFiles.length} recording(s) found). All future calls will sync to CRM automatically!`
+        );
+      } else {
+        setShowGuide(true);
+        Alert.alert(
+          'Audio Access Enabled',
+          'Vaani is ready to auto-detect recordings with zero folder selection. Make sure automatic call recording is turned ON in your Phone settings, then make a short test call.'
+        );
+      }
+    } catch (err) {
+      Alert.alert('Setup Failed', err instanceof Error ? err.message : 'Please try again.');
+    } finally {
+      setEnabling(false);
+    }
+  };
+
+  const handleSelectCustomFolder = async () => {
     if (!user || !nativeReady) return;
     try {
       const hint = profile?.suggestedRelativePaths?.[0] || guide.recommendedPath;
@@ -145,50 +192,44 @@ export default function RecordingSyncScreen() {
       if (!picked?.uri) return;
       await saveRecordingSyncConfig(user.id, {
         folderUri: picked.uri,
-        folderLabel: picked.displayName || 'Call Recordings Folder',
+        folderLabel: picked.displayName || 'Custom Folder',
       });
-      setFolderAccessible(true);
-      setFolderError(null);
       await refreshRecordingSyncSnapshot(user.id);
-
-      // Immediately scan last 7 days so the caller gets instant visual confirmation
       setScanningPreview(true);
       try {
-        const files = await scanRecordingFolder(picked.uri, Date.now() - 7 * 24 * 3600 * 1000, 15, true);
+        const files = await scanRecordingFolder(picked.uri, Date.now() - 14 * 24 * 3600 * 1000, 15, true);
         setPreviewFiles(files);
         Alert.alert(
-          'Recording Folder Connected',
+          'Custom Folder Connected',
           files.length > 0
-            ? `Connected "${picked.displayName}". Found ${files.length} audio file(s) from the last 7 days. Recordings will now auto-sync after every call.`
-            : `Connected "${picked.displayName}". No audio files found from the last 7 days yet — make one recorded call and tap Sync All Recordings Now to verify.`
+            ? `Connected "${picked.displayName}" (${files.length} audio file(s) detected).`
+            : `Connected "${picked.displayName}".`
         );
       } finally {
         setScanningPreview(false);
       }
     } catch (err) {
-      Alert.alert('Could Not Connect Folder', err instanceof Error ? err.message : 'Try selecting the folder again.');
+      Alert.alert('Could Not Connect Folder', err instanceof Error ? err.message : 'Try again.');
     }
   };
 
-  const handleTestFolderScan = async () => {
-    if (!snap.config.folderUri || !nativeReady) {
-      Alert.alert('No Folder Connected', 'First tap "Select Recording Folder" to connect your phone’s call recordings folder.');
-      return;
-    }
+  const handleQuickScanTest = async () => {
+    if (!nativeReady) return;
     setScanningPreview(true);
     try {
-      const access = await checkFolderAccess(snap.config.folderUri);
-      setFolderAccessible(access.accessible);
-      if (!access.accessible) {
-        setFolderError(access.reason || 'Folder permission expired.');
-        Alert.alert('Permission Needed', 'Please tap "Change Folder" to re-grant access.');
-        return;
+      let files: ScannedRecordingFile[] = [];
+      if (hasAudioReadPermission()) {
+        files = await scanMediaStoreCallRecordings(Date.now() - 14 * 24 * 3600 * 1000, 15);
       }
-      const files = await scanRecordingFolder(snap.config.folderUri, Date.now() - 7 * 24 * 3600 * 1000, 15, true);
+      if (files.length === 0 && snap.config.folderUri) {
+        const access = await checkFolderAccess(snap.config.folderUri);
+        if (access.accessible) {
+          files = await scanRecordingFolder(snap.config.folderUri, Date.now() - 14 * 24 * 3600 * 1000, 15, true);
+        }
+      }
       setPreviewFiles(files);
-      setFolderError(null);
     } catch (err) {
-      Alert.alert('Scan Failed', err instanceof Error ? err.message : 'Unable to scan recording folder.');
+      Alert.alert('Scan Failed', err instanceof Error ? err.message : 'Unable to scan recordings.');
     } finally {
       setScanningPreview(false);
     }
@@ -202,41 +243,41 @@ export default function RecordingSyncScreen() {
 
   const handleSyncAllNow = async () => {
     if (!user || !token) return;
-    if (!snap.config.folderUri && snap.pendingCount === 0) {
-      Alert.alert(
-        'Connect Folder First',
-        'Select your phone’s Call Recordings folder once so Vaani can automatically find and upload your call recordings.'
-      );
+    if (!snap.syncReady) {
+      await handleOneTapEnable();
       return;
     }
     try {
       const result = await syncAllRecordingsNow({ userId: user.id, token });
       void refreshLeads().catch(() => {});
       if (result.skippedReason) {
-        Alert.alert('Sync Paused', result.skippedReason);
+        Alert.alert('Sync Notice', result.skippedReason);
         return;
       }
       const lines: string[] = [];
       if (result.uploaded > 0) lines.push(`Uploaded: ${result.uploaded}`);
       if (result.alreadyUploaded > 0) lines.push(`Already on CRM: ${result.alreadyUploaded}`);
-      if (result.unmatched > 0) lines.push(`Not found in folder: ${result.unmatched}`);
+      if (result.unmatched > 0) lines.push(`Not found on device: ${result.unmatched}`);
       if (result.failed > 0) lines.push(`Failed (will retry): ${result.failed}`);
       Alert.alert(
         'Recording Sync Complete',
         lines.length > 0 ? lines.join('\n') : 'All recent calls are already up to date.'
       );
     } catch (err) {
-      Alert.alert('Sync Failed', err instanceof Error ? err.message : 'Please check your internet connection and retry.');
+      Alert.alert('Sync Failed', err instanceof Error ? err.message : 'Check your internet connection and retry.');
     }
   };
 
-  const handleAttachToCall = async (target: {
-    callId: number;
-    phone: string;
-    leadName: string;
-    startedAt: string;
-    durationSeconds: number;
-  }, presetAudio?: SharedAudioIntent) => {
+  const handleAttachToCall = async (
+    target: {
+      callId: number;
+      phone: string;
+      leadName: string;
+      startedAt: string;
+      durationSeconds: number;
+    },
+    presetAudio?: SharedAudioIntent
+  ) => {
     if (!user || !token || !nativeReady) return;
     try {
       const picked = presetAudio || (await pickAudioFile());
@@ -260,9 +301,9 @@ export default function RecordingSyncScreen() {
         setSharedAudio(null);
       }
       void refreshLeads().catch(() => {});
-      Alert.alert('Recording Uploaded', `Call #${target.callId} (${target.leadName}) is now available for Admin playback in CRM.`);
+      Alert.alert('Recording Uploaded', `Call #${target.callId} (${target.leadName}) is now available in CRM.`);
     } catch (err) {
-      Alert.alert('Upload Failed', err instanceof Error ? err.message : 'Could not upload the selected audio file.');
+      Alert.alert('Upload Failed', err instanceof Error ? err.message : 'Could not upload audio file.');
     } finally {
       setAttachingCallId(null);
     }
@@ -291,9 +332,16 @@ export default function RecordingSyncScreen() {
     }
   };
 
+  const detectedSourceLabel = snap.audioPermissionGranted
+    ? snap.config.detectedFolderPath
+      ? `Auto-detected: ${snap.config.detectedFolderPath}`
+      : 'Auto-Discovery Active (All device call folders)'
+    : snap.config.folderLabel
+    ? `Custom Folder: ${snap.config.folderLabel}`
+    : null;
+
   return (
     <SafeAreaView style={styles.container}>
-      {/* Header */}
       <View style={styles.header}>
         <AnimatedBackButton style={styles.backBtn}>
           <Text style={styles.backIcon}>‹</Text>
@@ -303,7 +351,7 @@ export default function RecordingSyncScreen() {
             Call Recording &amp; Sync
           </Text>
           <Text style={styles.headerSubtitle} numberOfLines={1}>
-            Zero-lag OEM auto-recording + CRM upload
+            Zero-folder auto-discovery • Instant background sync
           </Text>
         </View>
       </View>
@@ -318,12 +366,12 @@ export default function RecordingSyncScreen() {
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Android Recording Sync Required</Text>
             <Text style={styles.mutedText}>
-              Automatic call recording folder sync is available on Android devices running the latest Vaani APK.
+              Automatic call recording sync is available on Android devices running the latest Vaani APK.
             </Text>
           </View>
         ) : null}
 
-        {/* Shared Audio Attach Banner (Share -> Vaani fallback for any phone brand) */}
+        {/* Shared Audio Attach Banner (Share -> Vaani fallback) */}
         {sharedAudio ? (
           <View style={[styles.card, { borderColor: colors.primary, backgroundColor: colors.accentSoft }]}>
             <View style={styles.rowBetween}>
@@ -342,7 +390,7 @@ export default function RecordingSyncScreen() {
             <Text style={styles.bodyText}>
               {sharedAudio.name} {sharedAudio.size > 0 ? `(${formatBytes(sharedAudio.size)})` : ''}
             </Text>
-            <Text style={styles.mutedText}>Tap the matching recent call below to upload directly to CRM:</Text>
+            <Text style={styles.mutedText}>Tap the matching recent call to upload to CRM:</Text>
             <View style={{ gap: 8, marginTop: 4 }}>
               {recentCallsMissingRecording.slice(0, 6).map((c) => {
                 const cid = Number(c.id);
@@ -385,208 +433,247 @@ export default function RecordingSyncScreen() {
           </View>
         ) : null}
 
-        {/* 1. Sync Status & Manual Sync All Button */}
+        {/* 1. Primary 1-Tap Auto-Sync Card */}
         <View style={styles.card}>
           <View style={styles.rowBetween}>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.eyebrow}>SYNC STATUS</Text>
+              <Text style={styles.eyebrow}>RECORDING SYNC</Text>
               <Text style={styles.cardTitle}>
-                {snap.config.folderUri && folderAccessible !== false
-                  ? 'Auto-Sync Connected'
-                  : 'Folder Setup Required'}
+                {snap.syncReady ? 'Auto-Sync Active' : '1-Tap Setup'}
               </Text>
             </View>
             <View
               style={[
                 styles.statusBadge,
                 {
-                  backgroundColor:
-                    snap.config.folderUri && folderAccessible !== false
-                      ? colors.successSoft
-                      : colors.warningSoft,
+                  backgroundColor: snap.syncReady ? colors.successSoft : colors.warningSoft,
                 },
               ]}
             >
               <Text
                 style={[
                   styles.statusBadgeText,
-                  {
-                    color:
-                      snap.config.folderUri && folderAccessible !== false
-                        ? colors.success
-                        : colors.warning,
-                  },
+                  { color: snap.syncReady ? colors.success : colors.warning },
                 ]}
               >
-                {snap.config.folderUri && folderAccessible !== false ? '● Ready' : '● Setup Needed'}
+                {snap.syncReady ? '● Ready' : '● Tap to Enable'}
               </Text>
             </View>
           </View>
 
-          {snap.config.folderUri ? (
-            <View style={styles.folderPill}>
-              <Text style={styles.folderPillLabel}>Connected Folder:</Text>
-              <Text style={styles.folderPillPath} numberOfLines={2}>
-                {snap.config.folderLabel || snap.config.folderUri}
+          {!snap.syncReady ? (
+            <>
+              <Text style={styles.bodyText}>
+                No folder selection needed! Tap once to allow audio access — Vaani automatically finds call recordings on Samsung, Oppo, Realme, OnePlus, Xiaomi, Redmi, Poco, Vivo, and more.
               </Text>
-            </View>
-          ) : null}
-
-          {folderError ? <Text style={styles.errorText}>{folderError}</Text> : null}
-
-          {/* Counters */}
-          <View style={styles.statsRow}>
-            <View style={styles.statTile}>
-              <Text style={[styles.statVal, { color: colors.primary }]}>{snap.pendingCount}</Text>
-              <Text style={styles.statLabel}>Pending</Text>
-            </View>
-            <View style={styles.statTile}>
-              <Text style={[styles.statVal, { color: colors.success }]}>{snap.uploadedCount}</Text>
-              <Text style={styles.statLabel}>Synced</Text>
-            </View>
-            <View style={styles.statTile}>
-              <Text style={[styles.statVal, { color: colors.muted }]}>{snap.unmatchedCount}</Text>
-              <Text style={styles.statLabel}>Not Found</Text>
-            </View>
-          </View>
-
-          {snap.progressText ? (
-            <View style={styles.progressBanner}>
-              <ActivityIndicator size="small" color={colors.primary} />
-              <Text style={styles.progressText}>{snap.progressText}</Text>
-            </View>
-          ) : null}
-
-          {/* Primary Manual Sync All Button */}
-          <Pressable
-            accessibilityRole="button"
-            disabled={snap.busy || !nativeReady}
-            onPress={() => void handleSyncAllNow()}
-            style={[styles.primaryBtn, (snap.busy || !nativeReady) && { opacity: 0.6 }]}
-          >
-            {snap.busy ? (
-              <ActivityIndicator color={colors.onPrimary} size="small" />
-            ) : (
-              <Text style={styles.primaryBtnText}>🔄 Sync All Recordings Now</Text>
-            )}
-          </Pressable>
-
-          {snap.config.lastSyncAt ? (
-            <Text style={styles.lastSyncCaption}>
-              Last sync: {formatShortTime(snap.config.lastSyncAt)}
-              {snap.config.lastSyncSummary ? ` • ${snap.config.lastSyncSummary}` : ''}
-            </Text>
-          ) : null}
-
-          {/* Auto-Sync Toggle */}
-          <View style={styles.toggleRow}>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.toggleTitle}>Auto-Sync After Every Call</Text>
-              <Text style={styles.mutedSmall}>
-                Uploads silently over mobile data or Wi-Fi after each call ends — zero lag while calling.
-              </Text>
-            </View>
-            <Switch
-              value={snap.config.autoSyncEnabled}
-              onValueChange={(v) => void handleToggleAutoSync(v)}
-              trackColor={{ false: colors.border, true: colors.primary }}
-            />
-          </View>
-        </View>
-
-        {/* 2. Brand-Specific 3-Step Setup Card */}
-        <View style={styles.card}>
-          <Text style={styles.eyebrow}>ONE-TIME DEVICE SETUP</Text>
-          <Text style={styles.cardTitle}>{guide.brandTitle}</Text>
-          {profile ? (
-            <Text style={styles.mutedSmall}>
-              Android {profile.androidVersion} (API {profile.sdkInt}) • Recommended folder:{' '}
-              <Text style={{ fontWeight: '700', color: colors.text }}>{guide.recommendedPath}</Text>
-            </Text>
-          ) : null}
-          <Text style={styles.bodyText}>{guide.summary}</Text>
-
-          <View style={styles.stepsList}>
-            {guide.steps.map((step, idx) => (
-              <View key={idx} style={styles.stepRow}>
-                <View style={styles.stepNum}>
-                  <Text style={styles.stepNumText}>{idx + 1}</Text>
-                </View>
-                <Text style={styles.stepText}>{step}</Text>
-              </View>
-            ))}
-          </View>
-
-          {guide.needsODialerInstall ? (
-            <Pressable
-              accessibilityRole="button"
-              style={styles.secondaryBtn}
-              onPress={() => void openPlayStoreApp('com.oplus.dialer')}
-            >
-              <Text style={styles.secondaryBtnText}>📲 Install Official ODialer (Free on Play Store)</Text>
-            </Pressable>
-          ) : null}
-
-          {guide.needsDefaultDialerSwitch ? (
-            <Pressable
-              accessibilityRole="button"
-              style={styles.secondaryBtn}
-              onPress={() => void openDefaultDialerSettings()}
-            >
-              <Text style={styles.secondaryBtnText}>⚙️ Open Default Phone App Settings</Text>
-            </Pressable>
-          ) : null}
-
-          <View style={styles.folderBtnsRow}>
-            <Pressable
-              accessibilityRole="button"
-              style={[styles.primaryBtn, { flex: 1 }]}
-              disabled={!nativeReady}
-              onPress={() => void handleSelectFolder()}
-            >
-              <Text style={styles.primaryBtnText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
-                📁 {snap.config.folderUri ? 'Change Folder' : 'Select Recording Folder'}
-              </Text>
-            </Pressable>
-
-            {snap.config.folderUri ? (
               <Pressable
                 accessibilityRole="button"
-                style={[styles.secondaryBtn, { paddingHorizontal: 14 }]}
-                disabled={scanningPreview || !nativeReady}
-                onPress={() => void handleTestFolderScan()}
+                disabled={enabling || !nativeReady}
+                onPress={() => void handleOneTapEnable()}
+                style={[styles.primaryBtn, (enabling || !nativeReady) && { opacity: 0.6 }]}
               >
-                {scanningPreview ? (
-                  <ActivityIndicator size="small" color={colors.primary} />
+                {enabling ? (
+                  <ActivityIndicator color={colors.onPrimary} size="small" />
                 ) : (
-                  <Text style={styles.secondaryBtnText}>🔍 Test</Text>
+                  <Text style={styles.primaryBtnText}>⚡ Enable 1-Tap Auto-Sync</Text>
                 )}
               </Pressable>
-            ) : null}
-          </View>
+            </>
+          ) : (
+            <>
+              {detectedSourceLabel ? (
+                <View style={styles.folderPill}>
+                  <Text style={styles.folderPillLabel}>Auto-Discovery Mode</Text>
+                  <Text style={styles.folderPillPath} numberOfLines={2}>
+                    {detectedSourceLabel}
+                  </Text>
+                </View>
+              ) : null}
 
-          {previewFiles !== null ? (
-            <View style={styles.previewBox}>
-              <Text style={styles.previewTitle}>
-                Recent files detected in folder ({previewFiles.length})
-              </Text>
-              {previewFiles.length === 0 ? (
-                <Text style={styles.mutedSmall}>
-                  No audio files found in the last 7 days. Make sure automatic call recording is turned ON in your Phone app, then make a short test call.
+              <View style={styles.statsRow}>
+                <View style={styles.statTile}>
+                  <Text style={[styles.statVal, { color: colors.primary }]}>{snap.pendingCount}</Text>
+                  <Text style={styles.statLabel}>Pending</Text>
+                </View>
+                <View style={styles.statTile}>
+                  <Text style={[styles.statVal, { color: colors.success }]}>{snap.uploadedCount}</Text>
+                  <Text style={styles.statLabel}>Synced</Text>
+                </View>
+                <View style={styles.statTile}>
+                  <Text style={[styles.statVal, { color: colors.muted }]}>{snap.unmatchedCount}</Text>
+                  <Text style={styles.statLabel}>Not Found</Text>
+                </View>
+              </View>
+
+              {snap.progressText ? (
+                <View style={styles.progressBanner}>
+                  <ActivityIndicator size="small" color={colors.primary} />
+                  <Text style={styles.progressText}>{snap.progressText}</Text>
+                </View>
+              ) : null}
+
+              <Pressable
+                accessibilityRole="button"
+                disabled={snap.busy || !nativeReady}
+                onPress={() => void handleSyncAllNow()}
+                style={[styles.primaryBtn, (snap.busy || !nativeReady) && { opacity: 0.6 }]}
+              >
+                {snap.busy ? (
+                  <ActivityIndicator color={colors.onPrimary} size="small" />
+                ) : (
+                  <Text style={styles.primaryBtnText}>🔄 Sync All Recordings Now</Text>
+                )}
+              </Pressable>
+
+              {snap.config.lastSyncAt ? (
+                <Text style={styles.lastSyncCaption}>
+                  Last sync: {formatShortTime(snap.config.lastSyncAt)}
+                  {snap.config.lastSyncSummary ? ` • ${snap.config.lastSyncSummary}` : ''}
                 </Text>
-              ) : (
-                previewFiles.slice(0, 5).map((f) => (
+              ) : null}
+
+              <View style={styles.toggleRow}>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.toggleTitle}>Auto-Sync After Every Call</Text>
+                  <Text style={styles.mutedSmall}>
+                    Uploads silently on mobile data or Wi-Fi after hang-up — zero calling lag.
+                  </Text>
+                </View>
+                <Switch
+                  value={snap.config.autoSyncEnabled}
+                  onValueChange={(v) => void handleToggleAutoSync(v)}
+                  trackColor={{ false: colors.border, true: colors.primary }}
+                />
+              </View>
+            </>
+          )}
+        </View>
+
+        {/* 2. Collapsible Brand Call-Recording Helper (only auto-expanded if needed) */}
+        <View style={styles.card}>
+          <Pressable
+            accessibilityRole="button"
+            style={styles.rowBetween}
+            onPress={() => setShowGuide((v) => !v)}
+          >
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.eyebrow}>DEVICE AUTO-RECORD HELPER</Text>
+              <Text style={styles.cardTitle} numberOfLines={2}>
+                {guide.brandTitle}
+              </Text>
+            </View>
+            <Text style={[styles.linkText, { color: colors.primary }]}>
+              {showGuide ? 'Hide ▴' : 'Setup Tips ▾'}
+            </Text>
+          </Pressable>
+
+          {showGuide ? (
+            <View style={{ gap: 10 }}>
+              <Text style={styles.bodyText}>{guide.summary}</Text>
+
+              <View style={styles.stepsList}>
+                {guide.steps.map((step, idx) => (
+                  <View key={idx} style={styles.stepRow}>
+                    <View style={styles.stepNum}>
+                      <Text style={styles.stepNumText}>{idx + 1}</Text>
+                    </View>
+                    <Text style={styles.stepText}>{step}</Text>
+                  </View>
+                ))}
+              </View>
+
+              <View style={{ gap: 8 }}>
+                <Pressable
+                  accessibilityRole="button"
+                  style={styles.secondaryBtn}
+                  onPress={() => void openCallRecordingSettings()}
+                >
+                  <Text style={styles.secondaryBtnText}>📞 Open Phone Call Settings</Text>
+                </Pressable>
+
+                {guide.needsODialerInstall ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    style={styles.secondaryBtn}
+                    onPress={() => void openPlayStoreApp('com.oplus.dialer')}
+                  >
+                    <Text style={styles.secondaryBtnText}>📲 Install Official ODialer (ColorOS)</Text>
+                  </Pressable>
+                ) : null}
+
+                {guide.needsDefaultDialerSwitch ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    style={styles.secondaryBtn}
+                    onPress={() => void openDefaultDialerSettings()}
+                  >
+                    <Text style={styles.secondaryBtnText}>⚙️ Open Default Phone App Settings</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
+          ) : null}
+
+          {/* Quick Live Preview of Detected Files */}
+          {snap.syncReady ? (
+            <View style={styles.previewBox}>
+              <View style={styles.rowBetween}>
+                <Text style={styles.previewTitle}>
+                  Detected on device ({previewFiles?.length ?? 0})
+                </Text>
+                <Pressable disabled={scanningPreview} onPress={() => void handleQuickScanTest()}>
+                  <Text style={[styles.linkText, { color: colors.primary, fontSize: 12 }]}>
+                    {scanningPreview ? 'Scanning…' : '🔍 Refresh Scan'}
+                  </Text>
+                </Pressable>
+              </View>
+              {previewFiles && previewFiles.length > 0 ? (
+                previewFiles.slice(0, 4).map((f) => (
                   <View key={f.uri} style={styles.previewFileRow}>
                     <Text style={styles.previewFileName} numberOfLines={1}>
                       🎵 {f.name}
                     </Text>
                     <Text style={styles.mutedSmall}>
+                      {f.folderName ? `${f.folderName} • ` : ''}
                       {formatBytes(f.size)}
                       {f.durationMs ? ` • ${formatDurationSec(f.durationMs / 1000)}` : ''}
                     </Text>
                   </View>
                 ))
+              ) : (
+                <Text style={styles.mutedSmall}>
+                  No call recordings found from the last 14 days yet. Ensure built-in Auto-Record is enabled in Phone Settings.
+                </Text>
               )}
+            </View>
+          ) : null}
+
+          {/* Optional Advanced Custom Folder Override (hidden by default — not needed on 99% of phones) */}
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setShowAdvanced((v) => !v)}
+            style={{ paddingTop: 4 }}
+          >
+            <Text style={[styles.mutedSmall, { fontWeight: '700', color: colors.muted }]}>
+              {showAdvanced ? '▾ Hide Advanced Options' : '▸ Advanced: Custom Recording Folder (Optional)'}
+            </Text>
+          </Pressable>
+
+          {showAdvanced ? (
+            <View style={{ gap: 8 }}>
+              <Text style={styles.mutedSmall}>
+                Only needed if your phone saves recordings in a hidden folder not indexed by Android MediaStore.
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                style={styles.secondaryBtn}
+                disabled={!nativeReady}
+                onPress={() => void handleSelectCustomFolder()}
+              >
+                <Text style={styles.secondaryBtnText}>
+                  📁 {snap.config.folderUri ? `Change Folder (${snap.config.folderLabel})` : 'Choose Custom Folder'}
+                </Text>
+              </Pressable>
             </View>
           ) : null}
         </View>
@@ -804,7 +891,6 @@ const createStyles = (c: AppColors) =>
     },
     stepNumText: { fontSize: 12, fontWeight: '800', color: c.primary },
     stepText: { flex: 1, fontSize: 13, color: c.text, lineHeight: 19 },
-    folderBtnsRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
     previewBox: {
       backgroundColor: c.surfaceMuted,
       borderRadius: 12,

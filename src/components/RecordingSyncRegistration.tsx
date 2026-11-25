@@ -74,7 +74,7 @@ function AndroidRecordingSyncRegistration() {
 
     void refreshRecordingSyncSnapshot(user.id).then((snap) => {
       if (!active) return;
-      if (snap.config.autoSyncEnabled && snap.config.folderUri && snap.pendingCount > 0) {
+      if (snap.config.autoSyncEnabled && snap.syncReady && snap.pendingCount > 0) {
         void processPendingRecordingSync({ userId: user.id, token, manual: false }).catch(() => {});
       }
     });

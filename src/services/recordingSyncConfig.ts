@@ -4,6 +4,7 @@ import type { BrandFamily, DeviceRecordingProfile } from '../../modules/recordin
 export type RecordingSyncConfig = {
   folderUri: string | null;
   folderLabel: string;
+  detectedFolderPath: string | null;
   autoSyncEnabled: boolean;
   wifiOnly: boolean;
   lastSyncAt: string | null;
@@ -13,6 +14,7 @@ export type RecordingSyncConfig = {
 export const DEFAULT_RECORDING_SYNC_CONFIG: RecordingSyncConfig = {
   folderUri: null,
   folderLabel: '',
+  detectedFolderPath: null,
   autoSyncEnabled: true,
   wifiOnly: false, // Uploads automatically on BOTH mobile data and Wi-Fi by default
   lastSyncAt: null,
@@ -52,42 +54,23 @@ export type BrandSetupGuide = {
   steps: string[];
   needsODialerInstall?: boolean;
   needsDefaultDialerSwitch?: boolean;
+  zeroExtraApp?: boolean;
 };
 
 export function buildBrandSetupGuide(profile: DeviceRecordingProfile | null): BrandSetupGuide {
   const family: BrandFamily = profile?.brandFamily || 'other';
   const deviceName = profile ? `${profile.brand || profile.manufacturer} ${profile.model}`.trim() : 'Android Device';
 
-  if (family === 'oplus') {
-    const usingGoogleDialer = profile?.defaultDialerPackage === 'com.google.android.dialer';
-    const needsODialer = !profile?.hasODialer;
-    return {
-      brandTitle: `${deviceName} (Realme / Oppo / OnePlus)`,
-      recommendedPath: 'Music/Recordings/Call Recordings',
-      summary:
-        'Your device already includes built-in ColorOS/Realme system call recording. Using official ODialer records both voices clearly with zero lag and saves directly to shared storage.',
-      needsODialerInstall: needsODialer,
-      needsDefaultDialerSwitch: usingGoogleDialer || profile?.defaultDialerPackage !== 'com.oplus.dialer',
-      steps: [
-        needsODialer
-          ? 'Install official "ODialer" (by ColorOS) free from Google Play Store.'
-          : 'ODialer is installed — open Default Phone App settings and set ODialer as default.',
-        'Open ODialer → ⋮ Settings → Call recording → Turn ON "Record all calls".',
-        'Tap "Select Recording Folder" below and pick Music → Recordings → Call Recordings (or Music → Recordings).',
-      ],
-    };
-  }
-
   if (family === 'samsung') {
     return {
       brandTitle: `${deviceName} (Samsung One UI)`,
       recommendedPath: 'Recordings/Call',
+      zeroExtraApp: true,
       summary:
-        'Samsung One UI has native two-way auto-recording built directly into the Samsung Phone app.',
+        'No extra app or folder selection needed! Just turn ON built-in Auto-Record once in Samsung Phone Settings and tap "Enable 1-Tap Auto-Sync" above.',
       steps: [
-        'Open Samsung Phone app → ⋮ (top right) → Settings → Record calls.',
-        'Turn ON "Auto record calls" (choose All calls).',
-        'Tap "Select Recording Folder" below and pick Recordings → Call (or Recordings).',
+        'Tap "Open Phone Call Settings" below → Record calls → Turn ON "Auto record calls".',
+        'Tap "Enable 1-Tap Auto-Sync" above and tap Allow — Vaani finds your recordings automatically.',
       ],
     };
   }
@@ -96,12 +79,12 @@ export function buildBrandSetupGuide(profile: DeviceRecordingProfile | null): Br
     return {
       brandTitle: `${deviceName} (Xiaomi / Redmi / Poco)`,
       recommendedPath: 'MIUI/sound_recorder/call_rec',
+      zeroExtraApp: true,
       summary:
-        'Xiaomi/Redmi/Poco devices save call recordings to MIUI/sound_recorder/call_rec when MIUI Dialer is active.',
+        'No folder selection needed! Turn ON built-in Auto Call Recording in Phone Settings and tap "Enable 1-Tap Auto-Sync" above.',
       steps: [
-        'Open Phone app → Settings → Call recording → Turn ON "Record calls automatically" (All numbers).',
-        'Tap "Select Recording Folder" below and pick MIUI → sound_recorder → call_rec (or Recordings → Call).',
-        'If your phone only has Google Dialer, use Share → Vaani or Attach File after important calls.',
+        'Tap "Open Phone Call Settings" below → Call recording → Turn ON "Record calls automatically".',
+        'Tap "Enable 1-Tap Auto-Sync" above and tap Allow — Vaani detects MIUI/HyperOS recordings automatically.',
       ],
     };
   }
@@ -110,25 +93,52 @@ export function buildBrandSetupGuide(profile: DeviceRecordingProfile | null): Br
     return {
       brandTitle: `${deviceName} (Vivo / iQOO)`,
       recommendedPath: 'Record/Call',
+      zeroExtraApp: true,
       summary:
-        'Vivo / iQOO devices include a built-in native Vivo Dialer with automatic two-way recording.',
+        'No extra app or folder selection needed! Vivo includes a built-in dialer with automatic call recording.',
       steps: [
-        'If using Google Dialer, enable Vivo Phone app in Settings → Apps → Enable alternate phone & contacts (or dial *#*#556688#*#*).',
-        'Open Vivo Phone → ⋮ Settings → Record Settings → Select "Record all calls automatically".',
-        'Tap "Select Recording Folder" below and pick Record → Call.',
+        'Open Phone Settings → Record Settings → Select "Record all calls automatically" (if using Google Dialer, enable Vivo Alternate Phone in Settings → Apps or dial *#*#556688#*#*).',
+        'Tap "Enable 1-Tap Auto-Sync" above and tap Allow — Vaani finds Record/Call automatically.',
       ],
+    };
+  }
+
+  if (family === 'oplus') {
+    const usingGoogleDialer = profile?.defaultDialerPackage === 'com.google.android.dialer';
+    const needsODialer = !profile?.hasODialer;
+    const readyDialer = !needsODialer && !usingGoogleDialer;
+    return {
+      brandTitle: `${deviceName} (Realme / Oppo / OnePlus)`,
+      recommendedPath: 'Music/Recordings/Call Recordings',
+      zeroExtraApp: readyDialer,
+      summary: readyDialer
+        ? 'No folder selection needed! Your built-in ColorOS/Realme call recorder is ready — Vaani detects Music/Recordings/Call Recordings automatically.'
+        : 'No folder selection needed! Google Phone hides recordings in private Android storage, so switching once to ColorOS’s free built-in ODialer unlocks silent 2-way auto-recording.',
+      needsODialerInstall: needsODialer,
+      needsDefaultDialerSwitch: usingGoogleDialer || (profile?.hasODialer && profile?.defaultDialerPackage !== 'com.oplus.dialer'),
+      steps: readyDialer
+        ? [
+            'Ensure "Record all calls" is ON inside Phone → ⋮ Settings → Call recording.',
+            'Tap "Enable 1-Tap Auto-Sync" above and tap Allow — recordings sync automatically after every call.',
+          ]
+        : [
+            needsODialer
+              ? 'One-time only: tap "Install Official ODialer" below (ColorOS built-in dialer) and set as Default Phone App.'
+              : 'Tap "Default Phone Settings" below and set ODialer as Default Phone App.',
+            'In ODialer → ⋮ Settings → Call recording → Turn ON "Record all calls". Vaani will auto-detect the folder with zero manual file picking.',
+          ],
     };
   }
 
   return {
     brandTitle: `${deviceName} (Android)`,
     recommendedPath: 'Recordings/Call',
+    zeroExtraApp: true,
     summary:
-      'Enable automatic call recording in your Phone app (or preferred OEM recorder) and grant Vaani read access to its recordings folder.',
+      'No folder selection needed! Turn ON automatic call recording in your Phone app and tap "Enable 1-Tap Auto-Sync" above.',
     steps: [
-      'Open your Phone app → Settings → Call Recording → Enable automatic recording for all calls.',
-      'Make one quick test call so Android creates your Call Recordings folder.',
-      'Tap "Select Recording Folder" below and choose the folder where your phone saves call audio.',
+      'Tap "Open Phone Call Settings" below → Call Recording → Turn ON automatic recording.',
+      'Tap "Enable 1-Tap Auto-Sync" above and tap Allow — Vaani auto-discovers your phone’s call recordings.',
     ],
   };
 }

@@ -69,11 +69,11 @@ export default function MoreScreen() {
             <View style={{ flex: 1 }}>
               <Text style={styles.name}>Call Recording &amp; Sync</Text>
               <Text style={styles.subtitle}>
-                {recSnap.config.folderUri
+                {recSnap.syncReady
                   ? recSnap.pendingCount > 0
                     ? `${recSnap.pendingCount} recording(s) waiting to sync`
                     : 'Auto-sync active • Tap to sync manually'
-                  : 'Connect phone call recording folder'}
+                  : '1-tap setup • Auto-sync call recordings'}
               </Text>
             </View>
             {recSnap.pendingCount > 0 ? (

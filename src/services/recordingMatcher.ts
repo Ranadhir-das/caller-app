@@ -215,7 +215,7 @@ export function findBestRecordingForCall(
       phoneScore === 0 &&
       nameScore === 0 &&
       !hasNearbySiblingCall &&
-      endDeltaMs <= 45_000 &&
+      endDeltaMs <= 75_000 &&
       durationScore >= 0 &&
       totalScore >= 55
     ) {

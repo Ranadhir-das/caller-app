@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
   <queries>
     <package android:name="com.oplus.dialer" />
     <package android:name="com.oplus.callrecorder" />

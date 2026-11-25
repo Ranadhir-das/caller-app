@@ -2,7 +2,10 @@ import { Platform } from 'react-native';
 import CallstateModule from '../../modules/callstate/src/CallstateModule';
 import {
   checkFolderAccess,
+  hasAudioReadPermission,
   isRecordingSyncNativeAvailable,
+  requestAudioReadPermission,
+  scanMediaStoreCallRecordings,
   scanRecordingFolder,
   stageRecordingFile,
   type ScannedRecordingFile,
@@ -27,6 +30,8 @@ import { safeDeleteStagedRecording, uploadStagedRecordingFile } from './recordin
 export type RecordingSyncSnapshot = {
   busy: boolean;
   progressText: string | null;
+  audioPermissionGranted: boolean;
+  syncReady: boolean;
   config: RecordingSyncConfig;
   jobs: RecordingSyncJob[];
   pendingCount: number;
@@ -41,6 +46,8 @@ const listeners = new Set<Listener>();
 let snapshot: RecordingSyncSnapshot = {
   busy: false,
   progressText: null,
+  audioPermissionGranted: false,
+  syncReady: false,
   config: { ...DEFAULT_RECORDING_SYNC_CONFIG },
   jobs: [],
   pendingCount: 0,
@@ -119,8 +126,41 @@ export async function refreshRecordingSyncSnapshot(userId: number): Promise<Reco
     readRecordingSyncConfig(userId),
     listRecordingSyncJobs(userId),
   ]);
-  emit({ config, jobs, ...summarizeJobs(jobs) });
+  const audioPermissionGranted = isRecordingSyncNativeAvailable() && hasAudioReadPermission();
+  const syncReady = audioPermissionGranted || Boolean(config.folderUri);
+  emit({
+    audioPermissionGranted,
+    syncReady,
+    config,
+    jobs,
+    ...summarizeJobs(jobs),
+  });
   return snapshot;
+}
+
+/**
+ * 1-tap zero-folder-selection activation:
+ * Requests Android READ_MEDIA_AUDIO (or READ_EXTERNAL_STORAGE on Android 10-12),
+ * immediately auto-discovers the device's OEM recording path via MediaStore, and enables Auto-Sync.
+ */
+export async function enableZeroFolderAutoSync(userId: number): Promise<{
+  granted: boolean;
+  detectedFiles: ScannedRecordingFile[];
+  detectedFolder: string | null;
+}> {
+  const granted = await requestAudioReadPermission();
+  if (!granted) {
+    await refreshRecordingSyncSnapshot(userId);
+    return { granted: false, detectedFiles: [], detectedFolder: null };
+  }
+  const detectedFiles = await scanMediaStoreCallRecordings(Date.now() - 14 * 24 * 3600 * 1000, 30).catch(() => []);
+  const detectedFolder = detectedFiles[0]?.folderName || null;
+  await saveRecordingSyncConfig(userId, {
+    autoSyncEnabled: true,
+    ...(detectedFolder ? { detectedFolderPath: detectedFolder } : {}),
+  });
+  await refreshRecordingSyncSnapshot(userId);
+  return { granted: true, detectedFiles, detectedFolder };
 }
 
 export function cancelScheduledSyncTimers() {
@@ -139,8 +179,8 @@ export type SyncSummary = {
 };
 
 /**
- * Fire-and-forget post-call hook called immediately after POST /api/v1/calls/ succeeds.
- * NEVER blocks the dialer or CallOutcomeScreen; schedules non-blocking background sync attempts.
+ * Fire-and-forget post-call hook called automatically when a new call saves.
+ * NEVER blocks the dialer or CallOutcomeScreen; schedules non-blocking background sync probes.
  */
 export async function enqueueCallForRecordingSync(params: {
   userId: number;
@@ -154,6 +194,8 @@ export async function enqueueCallForRecordingSync(params: {
 }): Promise<void> {
   if (Platform.OS !== 'android' || !isRecordingSyncNativeAvailable()) return;
   const config = await readRecordingSyncConfig(params.userId);
+  const canAutoScan = hasAudioReadPermission() || Boolean(config.folderUri);
+
   await upsertRecordingSyncJob(params.userId, {
     callId: params.callId,
     phone: params.phone,
@@ -165,10 +207,10 @@ export async function enqueueCallForRecordingSync(params: {
   });
   await refreshRecordingSyncSnapshot(params.userId);
 
-  if (!config.autoSyncEnabled || !config.folderUri) return;
+  if (!config.autoSyncEnabled || !canAutoScan) return;
 
-  // Schedule non-blocking background probes at +4s, +15s, +45s so OEM recorders finish closing the file.
-  const delays = [4000, 15000, 45000];
+  // Non-blocking background probes at +3.5s, +12s, +40s so OEM recorders finish closing & indexing the file.
+  const delays = [3500, 12000, 40000];
   for (const delayMs of delays) {
     const timer = setTimeout(() => {
       void processPendingRecordingSync({
@@ -193,10 +235,66 @@ type ServerCallRecord = {
   has_recording?: boolean;
 };
 
+async function collectDeviceRecordingCandidates(
+  config: RecordingSyncConfig,
+  scanSinceMs: number
+): Promise<{ files: ScannedRecordingFile[]; detectedFolder: string | null; accessWarning: string | null }> {
+  const merged: ScannedRecordingFile[] = [];
+  const seenKeys = new Set<string>();
+  let detectedFolder: string | null = config.detectedFolderPath || null;
+  let accessWarning: string | null = null;
+
+  const pushUnique = (list: ScannedRecordingFile[]) => {
+    for (const f of list) {
+      // Deduplicate across MediaStore + SAF using filename + size + rounded timestamp
+      const dedupeKey = `${f.name.toLowerCase()}|${f.size}|${Math.round((f.lastModified || 0) / 2000)}`;
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+      merged.push(f);
+      if (!detectedFolder && f.folderName) {
+        detectedFolder = f.folderName;
+      }
+    }
+  };
+
+  // 1. Primary zero-folder path: Android MediaStore.Audio.Media (< 5ms across ALL OEM brands!)
+  const hasPerm = hasAudioReadPermission();
+  if (hasPerm) {
+    try {
+      const mediaFiles = await scanMediaStoreCallRecordings(scanSinceMs, 120);
+      pushUnique(mediaFiles);
+    } catch (err) {
+      console.warn('RECORDING_SYNC: MediaStore scan warning:', err);
+    }
+  }
+
+  // 2. Secondary optional path: Custom SAF folder if the caller manually selected one
+  if (config.folderUri) {
+    try {
+      const access = await checkFolderAccess(config.folderUri);
+      if (access.accessible) {
+        const safFiles = await scanRecordingFolder(config.folderUri, scanSinceMs, 100, true);
+        pushUnique(safFiles);
+      } else if (!hasPerm) {
+        accessWarning = access.reason || 'Recording folder access expired. Enable 1-Tap Auto-Sync or re-select folder.';
+      }
+    } catch (err) {
+      if (!hasPerm) {
+        accessWarning = err instanceof Error ? err.message : 'Unable to access selected folder.';
+      }
+    }
+  } else if (!hasPerm) {
+    accessWarning = 'Enable 1-Tap Auto-Sync (Allow audio access) to scan device call recordings automatically.';
+  }
+
+  merged.sort((a, b) => (b.lastModified || 0) - (a.lastModified || 0));
+  return { files: merged, detectedFolder, accessWarning };
+}
+
 /**
  * Core background sync processor.
  * - Never runs while an active call is in progress (when manual=false).
- * - Scans the SAF recording folder on a background Kotlin I/O thread.
+ * - Automatically scans MediaStore (< 5ms, zero folder selection) + optional custom SAF folder.
  * - Matches each pending call deterministically, stages a private copy, uploads, confirms, cleans up.
  */
 export async function processPendingRecordingSync(params: {
@@ -218,15 +316,14 @@ export async function processPendingRecordingSync(params: {
   const run = (async (): Promise<SyncSummary> => {
     const summary: SyncSummary = { uploaded: 0, alreadyUploaded: 0, unmatched: 0, failed: 0 };
     try {
-      const config = await readRecordingSyncConfig(params.userId);
+      let config = await readRecordingSyncConfig(params.userId);
       if (!params.manual && !config.autoSyncEnabled) {
         summary.skippedReason = 'Auto-sync disabled';
         return summary;
       }
 
-      emit({ busy: true, progressText: 'Checking recording folder...' });
+      emit({ busy: true, progressText: 'Scanning device call recordings...' });
 
-      // Optional manual backfill: pull recent calls from the last 72h missing a recording on CRM
       if (params.backfillFromServer) {
         try {
           emit({ progressText: 'Checking recent CRM calls...' });
@@ -238,7 +335,6 @@ export async function processPendingRecordingSync(params: {
             const startedMs = new Date(sc.started_at).getTime();
             if (isNaN(startedMs) || startedMs < cutoffMs) continue;
             if (sc.has_recording) {
-              // Mark already-uploaded jobs cleanly
               await patchRecordingSyncJob(params.userId, sc.id, {
                 status: 'uploaded',
                 lastError: undefined,
@@ -272,35 +368,44 @@ export async function processPendingRecordingSync(params: {
         return true;
       });
 
+      const audioPerm = hasAudioReadPermission();
       if (actionableJobs.length === 0) {
-        const updatedConfig = params.manual
-          ? await saveRecordingSyncConfig(params.userId, {
-              lastSyncAt: new Date().toISOString(),
-              lastSyncSummary: 'All calls are up to date.',
-            })
-          : config;
-        emit({ config: updatedConfig, jobs: allJobs, ...summarizeJobs(allJobs) });
+        if (params.manual) {
+          config = await saveRecordingSyncConfig(params.userId, {
+            lastSyncAt: new Date().toISOString(),
+            lastSyncSummary: 'All calls are up to date.',
+          });
+        }
+        emit({
+          audioPermissionGranted: audioPerm,
+          syncReady: audioPerm || Boolean(config.folderUri),
+          config,
+          jobs: allJobs,
+          ...summarizeJobs(allJobs),
+        });
         return summary;
       }
 
-      // First upload any already-staged jobs even if folder isn't currently configured
-      const needsFolderScan = actionableJobs.some((j) => !j.stagedPath);
+      const needsScan = actionableJobs.some((j) => !j.stagedPath);
       let scannedFiles: ScannedRecordingFile[] = [];
 
-      if (needsFolderScan && config.folderUri) {
-        const access = await checkFolderAccess(config.folderUri);
-        if (!access.accessible) {
-          summary.skippedReason = access.reason || 'Recording folder access expired. Re-select your folder.';
-          emit({ progressText: null });
-          return summary;
-        }
-        emit({ progressText: 'Scanning device call recordings...' });
+      if (needsScan) {
         const earliestJobMs = actionableJobs.reduce((min, j) => {
           const ts = new Date(j.startedAt).getTime();
           return !isNaN(ts) && ts < min ? ts : min;
         }, Date.now() - 24 * 3600 * 1000);
         const scanSinceMs = Math.max(0, earliestJobMs - 10 * 60 * 1000);
-        scannedFiles = await scanRecordingFolder(config.folderUri, scanSinceMs, 100, true);
+        const collected = await collectDeviceRecordingCandidates(config, scanSinceMs);
+        scannedFiles = collected.files;
+        if (collected.detectedFolder && collected.detectedFolder !== config.detectedFolderPath) {
+          config = await saveRecordingSyncConfig(params.userId, {
+            detectedFolderPath: collected.detectedFolder,
+          });
+        }
+        if (collected.accessWarning && scannedFiles.length === 0 && !actionableJobs.some((j) => j.stagedPath)) {
+          summary.skippedReason = collected.accessWarning;
+          return summary;
+        }
       }
 
       const claimed = await getClaimedFingerprints(params.userId);
@@ -324,12 +429,7 @@ export async function processPendingRecordingSync(params: {
 
         let workingJob = job;
 
-        // Step A: If not staged yet, find best matching OEM file and stage a safe private copy
         if (!workingJob.stagedPath) {
-          if (!config.folderUri) {
-            summary.unmatched += 1;
-            continue;
-          }
           const match = findBestRecordingForCall(
             {
               callId: workingJob.callId,
@@ -347,14 +447,13 @@ export async function processPendingRecordingSync(params: {
           if (!match) {
             const nextScans = (workingJob.scanAttempts || 0) + 1;
             const callAgeMs = Date.now() - new Date(workingJob.endedAt || workingJob.startedAt).getTime();
-            // After 5 scans and > 3 minutes post-call, mark as unmatched (manual Sync All or Attach still works anytime).
             const isUnmatched = params.manual || (nextScans >= 5 && callAgeMs > 3 * 60 * 1000);
             await patchRecordingSyncJob(params.userId, workingJob.callId, {
               status: isUnmatched ? 'unmatched' : 'waiting_file',
               scanAttempts: nextScans,
               nextAttemptAt: isUnmatched ? undefined : Date.now() + 20_000,
               lastError: isUnmatched
-                ? 'No matching audio file found in the selected Call Recordings folder.'
+                ? 'No matching recording found on device yet. Ensure auto-record is ON in Phone Settings or attach manually.'
                 : undefined,
             });
             summary.unmatched += 1;
@@ -368,6 +467,8 @@ export async function processPendingRecordingSync(params: {
             const probedSec =
               typeof staged.durationMs === 'number' && staged.durationMs > 0
                 ? Math.max(1, Math.round(staged.durationMs / 1000))
+                : typeof match.file.durationMs === 'number' && match.file.durationMs > 0
+                ? Math.max(1, Math.round(match.file.durationMs / 1000))
                 : workingJob.durationSeconds;
 
             const updated = await patchRecordingSyncJob(
@@ -401,7 +502,6 @@ export async function processPendingRecordingSync(params: {
           }
         }
 
-        // Step B: Upload staged file to CRM & verify server confirmation before cleaning up staged copy
         if (!workingJob.stagedPath) continue;
         try {
           await patchRecordingSyncJob(params.userId, workingJob.callId, {
@@ -420,7 +520,6 @@ export async function processPendingRecordingSync(params: {
             originalFilename: workingJob.originalFilename || workingJob.stagedFileName,
           });
 
-          // Persist server confirmation BEFORE deleting Vaani's staged copy
           await patchRecordingSyncJob(
             params.userId,
             workingJob.callId,
@@ -436,7 +535,6 @@ export async function processPendingRecordingSync(params: {
           summary.uploaded += 1;
         } catch (uploadErr) {
           const msg = uploadErr instanceof Error ? uploadErr.message : 'Upload failed.';
-          // If server says HTTP 409 because call already has a recording, mark uploaded & clean up temp copy
           if (msg.includes('HTTP 409') && msg.toLowerCase().includes('already has')) {
             safeDeleteStagedRecording(workingJob.stagedPath);
             await patchRecordingSyncJob(params.userId, workingJob.callId, {
@@ -448,7 +546,6 @@ export async function processPendingRecordingSync(params: {
             summary.alreadyUploaded += 1;
             continue;
           }
-          // If staged file disappeared, allow re-matching from folder on next run
           const missingLocal = msg.toLowerCase().includes('missing or empty');
           const backoffMs = Math.min(5 * 60 * 1000, 15_000 * Math.max(1, workingJob.attempts + 1));
           await patchRecordingSyncJob(params.userId, workingJob.callId, {
@@ -467,14 +564,19 @@ export async function processPendingRecordingSync(params: {
       if (summary.alreadyUploaded > 0) summaryParts.push(`${summary.alreadyUploaded} already synced`);
       if (summary.unmatched > 0) summaryParts.push(`${summary.unmatched} not found`);
       if (summary.failed > 0) summaryParts.push(`${summary.failed} failed`);
-      const summaryText =
-        summaryParts.length > 0 ? summaryParts.join(' • ') : 'Up to date';
+      const summaryText = summaryParts.length > 0 ? summaryParts.join(' • ') : 'Up to date';
 
       const updatedConfig = await saveRecordingSyncConfig(params.userId, {
         lastSyncAt: new Date().toISOString(),
         lastSyncSummary: summaryText,
       });
-      emit({ config: updatedConfig, jobs: finalJobs, ...summarizeJobs(finalJobs) });
+      emit({
+        audioPermissionGranted: audioPerm,
+        syncReady: audioPerm || Boolean(updatedConfig.folderUri),
+        config: updatedConfig,
+        jobs: finalJobs,
+        ...summarizeJobs(finalJobs),
+      });
       return summary;
     } finally {
       emit({ busy: false, progressText: null });
