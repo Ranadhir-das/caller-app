@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <queries>
+    <package android:name="com.oplus.dialer" />
+    <package android:name="com.oplus.callrecorder" />
+    <package android:name="com.coloros.soundrecorder" />
+    <package android:name="com.samsung.android.dialer" />
+    <package android:name="com.google.android.dialer" />
+    <package android:name="com.miui.soundrecorder" />
+    <package android:name="com.android.soundrecorder" />
+    <package android:name="com.vivo.dialer" />
+    <package android:name="com.iqoo.secure" />
+  </queries>
+</manifest>

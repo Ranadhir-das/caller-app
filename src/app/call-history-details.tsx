@@ -1,11 +1,14 @@
+import { useState } from 'react';
 import { courseLabel } from '@/services/courses';
 import { useAuth } from '@/context/AuthContext';
 import { apiRequest } from '@/services/api';
 import { launchWhatsAppHandoff } from '@/services/whatsapp';
 import { useAppStyles, type AppColors } from '@/context/AppThemeContext';
 import { router, useLocalSearchParams } from 'expo-router';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { isRecordingSyncNativeAvailable, pickAudioFile } from '../../modules/recording-sync/src';
+import { attachManualRecordingToCall } from '@/services/recordingSyncEngine';
 
 import { AnimatedBackButton } from '@/components/AnimatedBackButton';
 
@@ -15,8 +18,9 @@ import { CallHistory } from '@/types';
 export default function CallHistoryDetailsScreen() {
   const styles = useAppStyles(createStyles);
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { callHistory } = useLeads();
-  const { token } = useAuth();
+  const { callHistory, refresh } = useLeads();
+  const { user, token } = useAuth();
+  const [attaching, setAttaching] = useState(false);
 
   const call = callHistory.find((item) => item.id === id);
 
@@ -351,6 +355,74 @@ export default function CallHistoryDetailsScreen() {
             </View>
           </View>
         ) : null}
+
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>
+            Call Recording
+          </Text>
+          <View style={styles.notesCard}>
+            {call.hasRecording ? (
+              <Text style={styles.notesText}>
+                🎙️ Recording synced to CRM{call.recordingDurationSeconds ? ` (${call.recordingDurationSeconds}s)` : ''}. Admins can listen from CRM Call Recordings.
+              </Text>
+            ) : (
+              <View style={{ gap: 10 }}>
+                <Text style={styles.notesText}>
+                  No recording uploaded for this call yet.
+                </Text>
+                {Platform.OS === 'android' && isRecordingSyncNativeAvailable() ? (
+                  <View style={{ flexDirection: 'row', gap: 10, flexWrap: 'wrap' }}>
+                    <Pressable
+                      disabled={attaching}
+                      style={[styles.backButton, { marginTop: 0, flex: 1, alignItems: 'center' }]}
+                      onPress={() => {
+                        void (async () => {
+                          if (!user || !token) return;
+                          try {
+                            const picked = await pickAudioFile();
+                            if (!picked?.uri) return;
+                            setAttaching(true);
+                            await attachManualRecordingToCall({
+                              userId: user.id,
+                              token,
+                              callId: Number(call.id),
+                              phone: call.phone,
+                              leadName: call.leadName,
+                              startedAt: call.startedAt || call.calledAt,
+                              durationSeconds: call.durationSeconds || 0,
+                              contentUri: picked.uri,
+                              displayName: picked.name,
+                              size: picked.size,
+                              lastModified: picked.lastModified,
+                            });
+                            await refresh().catch(() => {});
+                            Alert.alert('Recording Uploaded', 'Audio is now synced to CRM.');
+                          } catch (err) {
+                            Alert.alert('Upload Failed', err instanceof Error ? err.message : 'Please try again.');
+                          } finally {
+                            setAttaching(false);
+                          }
+                        })();
+                      }}
+                    >
+                      {attaching ? (
+                        <ActivityIndicator color="#fff" size="small" />
+                      ) : (
+                        <Text style={styles.backButtonText}>📎 Attach Audio</Text>
+                      )}
+                    </Pressable>
+                    <Pressable
+                      style={[styles.backButton, { marginTop: 0, backgroundColor: '#334155', alignItems: 'center' }]}
+                      onPress={() => router.push('/recording-sync' as never)}
+                    >
+                      <Text style={styles.backButtonText}>🔄 Sync Center</Text>
+                    </Pressable>
+                  </View>
+                ) : null}
+              </View>
+            )}
+          </View>
+        </View>
 
         <Pressable
           style={styles.callButton}

@@ -262,6 +262,9 @@ let callFlowActiveDepth = 0;
 export function setCallFlowScreenActive(active: boolean) {
   callFlowActiveDepth = Math.max(0, callFlowActiveDepth + (active ? 1 : -1));
 }
+export function isCallFlowScreenActive() {
+  return callFlowActiveDepth > 0;
+}
 
 export function LeadProvider({
   children,
@@ -343,6 +346,7 @@ export function LeadProvider({
             selected_course?: string | null; selected_course_custom?: string; expected_admission_year?: number | null;
             course_classification?: string; outcome_points?: number; whatsapp_message?: string;
             outcome: string; notes: string; started_at: string; ended_at: string | null;
+            has_recording?: boolean; recording_duration_seconds?: number | null;
           }>>('/calls/mine/', { token: sessionToken }),
           apiRequest<ApiAvailableLead[]>('/mobile/leads/available/?category=WEBSITE', { token: sessionToken }).catch((err) => {
             console.warn('Failed to load available website leads:', err);
@@ -381,7 +385,9 @@ export function LeadProvider({
           durationSeconds: call.duration_seconds, followUpDate: call.followup?.scheduled_at, followUpStatus: call.followup?.status, outcome: mapApiStatus(call.outcome),
           selectedCourse: call.selected_course, customCourse: call.selected_course_custom, admissionYear: call.expected_admission_year,
           courseClassification: call.course_classification, outcomePoints: call.outcome_points, whatsappMessage: call.whatsapp_message,
-          notes: call.notes, calledAt: call.ended_at || call.started_at,
+          notes: call.notes, startedAt: call.started_at, calledAt: call.ended_at || call.started_at,
+          hasRecording: Boolean(call.has_recording),
+          recordingDurationSeconds: call.recording_duration_seconds ?? undefined,
         })));
         setAvailableLeads(
           availableResponse

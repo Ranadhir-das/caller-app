@@ -527,7 +527,7 @@ export default function CallOutcomeScreen() {
       selectedCourse: saved.selected_course, customCourse: saved.selected_course_custom,
       admissionYear: saved.expected_admission_year, courseClassification: saved.course_classification,
       outcomePoints: saved.outcome_points, whatsappMessage: saved.whatsapp_message,
-      notes: payload.notes, calledAt: payload.ended_at,
+      notes: payload.notes, startedAt: payload.started_at, calledAt: payload.ended_at,
       followUpDate: saved.followup?.scheduled_at, followUpStatus: saved.followup?.status,
     };
     try {

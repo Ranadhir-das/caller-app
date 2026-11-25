@@ -1,6 +1,6 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { router } from 'expo-router';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CallerAvatar } from '@/components/CallerAvatar';
 import { canUseApostille } from '@/services/apostille';
@@ -10,14 +10,23 @@ import { useAppStyles, type AppColors } from '@/context/AppThemeContext';
 import { useNotificationUnreadCount } from '@/hooks/useNotificationUnreadCount';
 import { unreadBadge } from '@/services/notificationCenter';
 import { NotificationIcon } from '@/components/NotificationIcon';
+import {
+  getRecordingSyncSnapshot,
+  subscribeRecordingSync,
+} from '@/services/recordingSyncEngine';
 
 export default function MoreScreen() {
   const styles = useAppStyles(createStyles);
   const { user, logout } = useAuth();
   const { stopSession } = useDialerSession();
   const unread = useNotificationUnreadCount();
+  const [recSnap, setRecSnap] = useState(() => getRecordingSyncSnapshot());
   const [busy, setBusy] = useState(false);
   const signingOut = useRef(false);
+
+  useEffect(() => {
+    return subscribeRecordingSync(() => setRecSnap(getRecordingSyncSnapshot()));
+  }, []);
   const signOut = async () => {
     if (signingOut.current) return;
     signingOut.current = true;
@@ -50,6 +59,29 @@ export default function MoreScreen() {
           {unread > 0 && <Text style={styles.badge}>{unreadBadge(unread)}</Text>}
           <View style={styles.chevron} />
         </Pressable>
+        {Platform.OS === 'android' && (
+          <Pressable
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.card, pressed && styles.pressed]}
+            onPress={() => router.push('/recording-sync' as never)}
+          >
+            <View style={styles.menuIcon}><Text style={styles.menuLetter}>🎙️</Text></View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.name}>Call Recording &amp; Sync</Text>
+              <Text style={styles.subtitle}>
+                {recSnap.config.folderUri
+                  ? recSnap.pendingCount > 0
+                    ? `${recSnap.pendingCount} recording(s) waiting to sync`
+                    : 'Auto-sync active • Tap to sync manually'
+                  : 'Connect phone call recording folder'}
+              </Text>
+            </View>
+            {recSnap.pendingCount > 0 ? (
+              <Text style={styles.badge}>{recSnap.pendingCount}</Text>
+            ) : null}
+            <View style={styles.chevron} />
+          </Pressable>
+        )}
         {canUseApostille(user) && <Pressable accessibilityRole="button" style={styles.card} onPress={() => router.push('/apostille-leads' as never)}>
           <View style={styles.menuIcon}><Text style={styles.menuLetter}>A</Text></View>
           <View style={{ flex: 1 }}><Text style={styles.name}>Apostille Leads</Text><Text style={styles.subtitle}>Document enquiries, calls and follow-ups</Text></View><View style={styles.chevron} />

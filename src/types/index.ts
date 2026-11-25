@@ -73,8 +73,11 @@ export type CallHistory = {
   phone: string;
   outcome: LeadStatus;
   notes?: string;
+  startedAt?: string;
   calledAt: string;
   followUpDate?: string;
+  hasRecording?: boolean;
+  recordingDurationSeconds?: number;
 };
 
 export type AvailableLeadService = {

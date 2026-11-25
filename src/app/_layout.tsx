@@ -1,5 +1,6 @@
 import React from 'react';
 import { QuickCaptureShareRegistration } from '@/components/QuickCaptureShareRegistration';
+import { RecordingSyncRegistration } from '@/components/RecordingSyncRegistration';
 import { IncomingCallBanner } from '@/components/IncomingCallBanner';
 import { PushNotificationRegistration } from '@/components/PushNotificationRegistration';
 import { EmployeeLocationRegistration } from '@/components/EmployeeLocationRegistration';
@@ -138,6 +139,7 @@ function AppNavigator() {
     <>
       <AuthRedirect />
       <QuickCaptureShareRegistration />
+      <RecordingSyncRegistration />
       <IncomingCallBanner />
 
       <Stack
@@ -165,6 +167,7 @@ function AppNavigator() {
         </Stack.Protected>
         <Stack.Protected guard={isCallerCapable(user) && !user?.needs_onboarding}>
           <Stack.Screen name="direct-dialer" />
+          <Stack.Screen name="recording-sync" />
           <Stack.Screen name="(tabs)" />
           <Stack.Screen name="lead-details" />
           <Stack.Screen name="call-history-details" />
