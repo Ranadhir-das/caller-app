@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.provider.CallLog
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -106,6 +107,10 @@ class RecordingSyncModule : Module() {
     return ContextCompat.checkSelfPermission(context, requiredAudioPermission()) == PackageManager.PERMISSION_GRANTED
   }
 
+  private fun hasCallLogReadPermission(context: Context): Boolean {
+    return ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
+  }
+
   override fun definition() = ModuleDefinition {
     Name("RecordingSync")
 
@@ -134,8 +139,90 @@ class RecordingSyncModule : Module() {
       hasAudioPermission(context)
     }
 
+    Function("hasCallLogPermission") {
+      val context = appContext.reactContext ?: return@Function false
+      hasCallLogReadPermission(context)
+    }
+
     Function("getRequiredAudioPermissionName") {
       requiredAudioPermission()
+    }
+
+    /**
+     * Reads recent answered INCOMING calls from Android CallLog.Calls on a background IO thread.
+     * Used strictly to match incoming callbacks from CRM leads / previously called numbers so
+     * their OEM dialer recordings sync to CRM automatically. Personal numbers are ignored by CRM.
+     */
+    AsyncFunction("scanRecentIncomingCalls") { minDateMs: Double, maxResults: Int, promise: Promise ->
+      ioExecutor.execute {
+        try {
+          val context = ctx()
+          if (!hasCallLogReadPermission(context)) {
+            promise.resolve(emptyList<Map<String, Any?>>())
+            return@execute
+          }
+
+          val minTs = minDateMs.toLong().coerceAtLeast(0L)
+          val limit = maxResults.coerceIn(1, 100)
+          val projection = arrayOf(
+            CallLog.Calls._ID,
+            CallLog.Calls.NUMBER,
+            CallLog.Calls.CACHED_NAME,
+            CallLog.Calls.DATE,
+            CallLog.Calls.DURATION,
+            CallLog.Calls.TYPE
+          )
+          val selection = "${CallLog.Calls.TYPE} = ? AND ${CallLog.Calls.DURATION} > 0 AND ${CallLog.Calls.DATE} >= ?"
+          val selectionArgs = arrayOf(
+            CallLog.Calls.INCOMING_TYPE.toString(),
+            minTs.toString()
+          )
+
+          val results = ArrayList<Map<String, Any?>>()
+          context.contentResolver.query(
+            CallLog.Calls.CONTENT_URI,
+            projection,
+            selection,
+            selectionArgs,
+            "${CallLog.Calls.DATE} DESC"
+          )?.use { cursor ->
+            val idxId = cursor.getColumnIndex(CallLog.Calls._ID)
+            val idxNum = cursor.getColumnIndex(CallLog.Calls.NUMBER)
+            val idxName = cursor.getColumnIndex(CallLog.Calls.CACHED_NAME)
+            val idxDate = cursor.getColumnIndex(CallLog.Calls.DATE)
+            val idxDur = cursor.getColumnIndex(CallLog.Calls.DURATION)
+
+            while (cursor.moveToNext() && results.size < limit) {
+              val id = if (idxId >= 0) cursor.getLong(idxId) else 0L
+              val number = (if (idxNum >= 0) cursor.getString(idxNum) else null)?.trim() ?: ""
+              if (number.length < 7) continue
+              val cachedName = (if (idxName >= 0) cursor.getString(idxName) else null)?.trim() ?: ""
+              val startedMs = if (idxDate >= 0 && !cursor.isNull(idxDate)) cursor.getLong(idxDate) else 0L
+              val durationSec = if (idxDur >= 0 && !cursor.isNull(idxDur)) cursor.getLong(idxDur) else 0L
+              if (startedMs <= 0L || durationSec <= 0L) continue
+              val endedMs = startedMs + durationSec * 1000L
+
+              results.add(
+                mapOf(
+                  "callLogId" to id.toString(),
+                  "phoneNumber" to number,
+                  "cachedName" to cachedName,
+                  "startedAtMs" to startedMs.toDouble(),
+                  "endedAtMs" to endedMs.toDouble(),
+                  "durationSeconds" to durationSec.toInt()
+                )
+              )
+            }
+          }
+
+          promise.resolve(results)
+        } catch (err: SecurityException) {
+          promise.resolve(emptyList<Map<String, Any?>>())
+        } catch (err: Exception) {
+          Log.w(TAG, "CallLog incoming scan failed", err)
+          promise.reject("ERR_CALLLOG_SCAN", err.localizedMessage ?: "Failed to read incoming call log.", err)
+        }
+      }
     }
 
     /**

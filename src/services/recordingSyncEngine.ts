@@ -3,14 +3,17 @@ import CallstateModule from '../../modules/callstate/src/CallstateModule';
 import {
   checkFolderAccess,
   hasAudioReadPermission,
+  hasCallLogPermission,
   isRecordingSyncNativeAvailable,
   requestAudioReadPermission,
+  requestCallLogPermission,
   scanMediaStoreCallRecordings,
   scanRecordingFolder,
   stageRecordingFile,
   type ScannedRecordingFile,
 } from '../../modules/recording-sync/src';
 import { apiRequest } from './api';
+import { syncIncomingCallsWithServer } from './incomingCallSync';
 import { findBestRecordingForCall, makeFileFingerprint, type MatchableCall } from './recordingMatcher';
 import {
   DEFAULT_RECORDING_SYNC_CONFIG,
@@ -31,6 +34,7 @@ export type RecordingSyncSnapshot = {
   busy: boolean;
   progressText: string | null;
   audioPermissionGranted: boolean;
+  callLogPermissionGranted: boolean;
   syncReady: boolean;
   config: RecordingSyncConfig;
   jobs: RecordingSyncJob[];
@@ -47,6 +51,7 @@ let snapshot: RecordingSyncSnapshot = {
   busy: false,
   progressText: null,
   audioPermissionGranted: false,
+  callLogPermissionGranted: false,
   syncReady: false,
   config: { ...DEFAULT_RECORDING_SYNC_CONFIG },
   jobs: [],
@@ -127,9 +132,11 @@ export async function refreshRecordingSyncSnapshot(userId: number): Promise<Reco
     listRecordingSyncJobs(userId),
   ]);
   const audioPermissionGranted = isRecordingSyncNativeAvailable() && hasAudioReadPermission();
+  const callLogPermissionGranted = isRecordingSyncNativeAvailable() && hasCallLogPermission();
   const syncReady = audioPermissionGranted || Boolean(config.folderUri);
   emit({
     audioPermissionGranted,
+    callLogPermissionGranted,
     syncReady,
     config,
     jobs,
@@ -140,19 +147,23 @@ export async function refreshRecordingSyncSnapshot(userId: number): Promise<Reco
 
 /**
  * 1-tap zero-folder-selection activation:
- * Requests Android READ_MEDIA_AUDIO (or READ_EXTERNAL_STORAGE on Android 10-12),
- * immediately auto-discovers the device's OEM recording path via MediaStore, and enables Auto-Sync.
+ * 1) Requests Android READ_MEDIA_AUDIO (or READ_EXTERNAL_STORAGE on Android 10-12)
+ * 2) Requests READ_CALL_LOG so incoming lead callbacks & their recordings auto-sync too
+ * 3) Immediately auto-discovers the device's OEM recording path via MediaStore & enables Auto-Sync.
  */
 export async function enableZeroFolderAutoSync(userId: number): Promise<{
   granted: boolean;
+  callLogGranted: boolean;
   detectedFiles: ScannedRecordingFile[];
   detectedFolder: string | null;
 }> {
   const granted = await requestAudioReadPermission();
   if (!granted) {
     await refreshRecordingSyncSnapshot(userId);
-    return { granted: false, detectedFiles: [], detectedFolder: null };
+    return { granted: false, callLogGranted: hasCallLogPermission(), detectedFiles: [], detectedFolder: null };
   }
+  // Gracefully request Call Log permission so incoming callbacks auto-sync accurately too
+  const callLogGranted = await requestCallLogPermission().catch(() => false);
   const detectedFiles = await scanMediaStoreCallRecordings(Date.now() - 14 * 24 * 3600 * 1000, 30).catch(() => []);
   const detectedFolder = detectedFiles[0]?.folderName || null;
   await saveRecordingSyncConfig(userId, {
@@ -160,7 +171,13 @@ export async function enableZeroFolderAutoSync(userId: number): Promise<{
     ...(detectedFolder ? { detectedFolderPath: detectedFolder } : {}),
   });
   await refreshRecordingSyncSnapshot(userId);
-  return { granted: true, detectedFiles, detectedFolder };
+  return { granted: true, callLogGranted, detectedFiles, detectedFolder };
+}
+
+export async function enableIncomingCallLogSync(userId: number): Promise<boolean> {
+  const granted = await requestCallLogPermission().catch(() => false);
+  await refreshRecordingSyncSnapshot(userId);
+  return granted;
 }
 
 export function cancelScheduledSyncTimers() {
@@ -175,6 +192,7 @@ export type SyncSummary = {
   alreadyUploaded: number;
   unmatched: number;
   failed: number;
+  incomingSynced: number;
   skippedReason?: string;
 };
 
@@ -188,6 +206,7 @@ export async function enqueueCallForRecordingSync(params: {
   callId: number;
   phone: string;
   leadName?: string;
+  direction?: 'OUTBOUND' | 'INBOUND';
   startedAt: string;
   endedAt?: string;
   durationSeconds?: number;
@@ -200,6 +219,7 @@ export async function enqueueCallForRecordingSync(params: {
     callId: params.callId,
     phone: params.phone,
     leadName: params.leadName,
+    direction: params.direction || 'OUTBOUND',
     startedAt: params.startedAt,
     endedAt: params.endedAt,
     durationSeconds: params.durationSeconds,
@@ -223,12 +243,43 @@ export async function enqueueCallForRecordingSync(params: {
   }
 }
 
+/**
+ * Schedules non-blocking background sync probes after an incoming phone call ends
+ * so Android CallLog + OEM call recorder finish writing & indexing before matching/uploading.
+ */
+export function scheduleIncomingCallSync(params: {
+  userId: number;
+  token: string;
+  onSynced?: () => void;
+}): void {
+  if (Platform.OS !== 'android' || !isRecordingSyncNativeAvailable()) return;
+  const delays = [4000, 16000, 45000];
+  for (const delayMs of delays) {
+    const timer = setTimeout(() => {
+      void processPendingRecordingSync({
+        userId: params.userId,
+        token: params.token,
+        manual: false,
+        includeIncoming: true,
+      })
+        .then((res) => {
+          if (res.incomingSynced > 0 || res.uploaded > 0) {
+            params.onSynced?.();
+          }
+        })
+        .catch((err) => console.warn('INCOMING_SYNC: background probe note:', err));
+    }, delayMs);
+    scheduledTimers.push(timer);
+  }
+}
+
 type ServerCallRecord = {
   id: number;
   lead: number | null;
   lead_name: string | null;
   lead_phone: string | null;
   phone_number: string;
+  direction?: 'OUTBOUND' | 'INBOUND';
   duration_seconds: number;
   started_at: string;
   ended_at: string | null;
@@ -302,19 +353,34 @@ export async function processPendingRecordingSync(params: {
   token: string;
   manual?: boolean;
   backfillFromServer?: boolean;
+  includeIncoming?: boolean;
 }): Promise<SyncSummary> {
   if (Platform.OS !== 'android' || !isRecordingSyncNativeAvailable()) {
-    return { uploaded: 0, alreadyUploaded: 0, unmatched: 0, failed: 0, skippedReason: 'Android recording sync module unavailable' };
+    return {
+      uploaded: 0,
+      alreadyUploaded: 0,
+      unmatched: 0,
+      failed: 0,
+      incomingSynced: 0,
+      skippedReason: 'Android recording sync module unavailable',
+    };
   }
   if (!params.manual && isCallBusyRightNow()) {
-    return { uploaded: 0, alreadyUploaded: 0, unmatched: 0, failed: 0, skippedReason: 'Active call in progress' };
+    return {
+      uploaded: 0,
+      alreadyUploaded: 0,
+      unmatched: 0,
+      failed: 0,
+      incomingSynced: 0,
+      skippedReason: 'Active call in progress',
+    };
   }
   if (activeRun) {
     return activeRun;
   }
 
   const run = (async (): Promise<SyncSummary> => {
-    const summary: SyncSummary = { uploaded: 0, alreadyUploaded: 0, unmatched: 0, failed: 0 };
+    const summary: SyncSummary = { uploaded: 0, alreadyUploaded: 0, unmatched: 0, failed: 0, incomingSynced: 0 };
     try {
       let config = await readRecordingSyncConfig(params.userId);
       if (!params.manual && !config.autoSyncEnabled) {
@@ -323,6 +389,13 @@ export async function processPendingRecordingSync(params: {
       }
 
       emit({ busy: true, progressText: 'Scanning device call recordings...' });
+
+      const audioPerm = hasAudioReadPermission();
+      const callLogPerm = hasCallLogPermission();
+
+      // Pre-scan MediaStore once if we need filename-based incoming fallback (when CallLog permission isn't granted)
+      let preScannedFiles: ScannedRecordingFile[] | null = null;
+      const shouldCheckIncoming = params.manual || params.includeIncoming !== false;
 
       if (params.backfillFromServer) {
         try {
@@ -337,6 +410,7 @@ export async function processPendingRecordingSync(params: {
             if (sc.has_recording) {
               await patchRecordingSyncJob(params.userId, sc.id, {
                 status: 'uploaded',
+                direction: sc.direction || 'OUTBOUND',
                 lastError: undefined,
                 uploadedAt: new Date().toISOString(),
               });
@@ -348,6 +422,7 @@ export async function processPendingRecordingSync(params: {
               callId: sc.id,
               phone,
               leadName: sc.lead_name || phone,
+              direction: sc.direction || 'OUTBOUND',
               startedAt: sc.started_at,
               endedAt: sc.ended_at || sc.started_at,
               durationSeconds: sc.duration_seconds || 0,
@@ -356,6 +431,65 @@ export async function processPendingRecordingSync(params: {
           }
         } catch (err) {
           console.warn('RECORDING_SYNC: server backfill skipped:', err);
+        }
+      }
+
+      // Discover & sync CRM-matched INCOMING callbacks (CallLog primary + MediaStore filename fallback)
+      if (shouldCheckIncoming && (callLogPerm || audioPerm || Boolean(config.folderUri))) {
+        try {
+          emit({ progressText: 'Checking incoming CRM callbacks...' });
+          const currentJobs = await listRecordingSyncJobs(params.userId);
+          const claimedSoFar = await getClaimedFingerprints(params.userId);
+          if (!callLogPerm && (audioPerm || config.folderUri)) {
+            const collected = await collectDeviceRecordingCandidates(config, Date.now() - 72 * 3600 * 1000);
+            preScannedFiles = collected.files;
+            if (collected.detectedFolder && collected.detectedFolder !== config.detectedFolderPath) {
+              config = await saveRecordingSyncConfig(params.userId, {
+                detectedFolderPath: collected.detectedFolder,
+              });
+            }
+          }
+          const incomingRes = await syncIncomingCallsWithServer({
+            userId: params.userId,
+            token: params.token,
+            scannedFiles: preScannedFiles || undefined,
+            knownCalls: currentJobs.map((j) => ({
+              callId: j.callId,
+              phone: j.phone,
+              leadName: j.leadName,
+              startedAt: j.startedAt,
+              endedAt: j.endedAt,
+              durationSeconds: j.durationSeconds,
+            })),
+            claimedFingerprints: claimedSoFar,
+            forceRescan: Boolean(params.manual),
+          });
+          summary.incomingSynced = incomingRes.createdCount;
+          for (const ic of incomingRes.syncedCalls) {
+            if (ic.has_recording) {
+              await patchRecordingSyncJob(params.userId, ic.id, {
+                status: 'uploaded',
+                direction: 'INBOUND',
+                lastError: undefined,
+                uploadedAt: new Date().toISOString(),
+              });
+              continue;
+            }
+            const phone = ic.phone_number || ic.lead_phone || '';
+            if (!phone) continue;
+            await upsertRecordingSyncJob(params.userId, {
+              callId: ic.id,
+              phone,
+              leadName: ic.lead_name || phone,
+              direction: 'INBOUND',
+              startedAt: ic.started_at,
+              endedAt: ic.ended_at || ic.started_at,
+              durationSeconds: ic.duration_seconds || 0,
+              sourceType: 'OEM_AUTO_SYNC',
+            });
+          }
+        } catch (err) {
+          console.warn('RECORDING_SYNC: incoming callback sync skipped:', err);
         }
       }
 
@@ -368,16 +502,19 @@ export async function processPendingRecordingSync(params: {
         return true;
       });
 
-      const audioPerm = hasAudioReadPermission();
       if (actionableJobs.length === 0) {
         if (params.manual) {
           config = await saveRecordingSyncConfig(params.userId, {
             lastSyncAt: new Date().toISOString(),
-            lastSyncSummary: 'All calls are up to date.',
+            lastSyncSummary:
+              summary.incomingSynced > 0
+                ? `${summary.incomingSynced} incoming callback(s) synced`
+                : 'All calls are up to date.',
           });
         }
         emit({
           audioPermissionGranted: audioPerm,
+          callLogPermissionGranted: callLogPerm,
           syncReady: audioPerm || Boolean(config.folderUri),
           config,
           jobs: allJobs,
@@ -395,16 +532,20 @@ export async function processPendingRecordingSync(params: {
           return !isNaN(ts) && ts < min ? ts : min;
         }, Date.now() - 24 * 3600 * 1000);
         const scanSinceMs = Math.max(0, earliestJobMs - 10 * 60 * 1000);
-        const collected = await collectDeviceRecordingCandidates(config, scanSinceMs);
-        scannedFiles = collected.files;
-        if (collected.detectedFolder && collected.detectedFolder !== config.detectedFolderPath) {
-          config = await saveRecordingSyncConfig(params.userId, {
-            detectedFolderPath: collected.detectedFolder,
-          });
-        }
-        if (collected.accessWarning && scannedFiles.length === 0 && !actionableJobs.some((j) => j.stagedPath)) {
-          summary.skippedReason = collected.accessWarning;
-          return summary;
+        if (preScannedFiles && scanSinceMs >= Date.now() - 72 * 3600 * 1000) {
+          scannedFiles = preScannedFiles;
+        } else {
+          const collected = await collectDeviceRecordingCandidates(config, scanSinceMs);
+          scannedFiles = collected.files;
+          if (collected.detectedFolder && collected.detectedFolder !== config.detectedFolderPath) {
+            config = await saveRecordingSyncConfig(params.userId, {
+              detectedFolderPath: collected.detectedFolder,
+            });
+          }
+          if (collected.accessWarning && scannedFiles.length === 0 && !actionableJobs.some((j) => j.stagedPath)) {
+            summary.skippedReason = collected.accessWarning;
+            return summary;
+          }
         }
       }
 
@@ -560,6 +701,7 @@ export async function processPendingRecordingSync(params: {
 
       const finalJobs = await listRecordingSyncJobs(params.userId);
       const summaryParts: string[] = [];
+      if (summary.incomingSynced > 0) summaryParts.push(`${summary.incomingSynced} incoming`);
       if (summary.uploaded > 0) summaryParts.push(`Synced ${summary.uploaded}`);
       if (summary.alreadyUploaded > 0) summaryParts.push(`${summary.alreadyUploaded} already synced`);
       if (summary.unmatched > 0) summaryParts.push(`${summary.unmatched} not found`);
@@ -572,6 +714,7 @@ export async function processPendingRecordingSync(params: {
       });
       emit({
         audioPermissionGranted: audioPerm,
+        callLogPermissionGranted: callLogPerm,
         syncReady: audioPerm || Boolean(updatedConfig.folderUri),
         config: updatedConfig,
         jobs: finalJobs,
@@ -600,6 +743,7 @@ export async function syncAllRecordingsNow(params: {
     token: params.token,
     manual: true,
     backfillFromServer: true,
+    includeIncoming: true,
   });
 }
 

@@ -14,6 +14,7 @@ export type RecordingSyncJob = {
   userId: number;
   phone: string;
   leadName: string;
+  direction?: 'OUTBOUND' | 'INBOUND';
   startedAt: string;
   endedAt: string;
   durationSeconds: number;
@@ -104,6 +105,7 @@ export function upsertRecordingSyncJob(
     callId: number;
     phone: string;
     leadName?: string;
+    direction?: 'OUTBOUND' | 'INBOUND';
     startedAt: string;
     endedAt?: string;
     durationSeconds?: number;
@@ -123,6 +125,7 @@ export function upsertRecordingSyncJob(
         ...existing,
         phone: jobInput.phone || existing.phone,
         leadName: jobInput.leadName || existing.leadName,
+        direction: jobInput.direction || existing.direction || 'OUTBOUND',
         startedAt: jobInput.startedAt || existing.startedAt,
         endedAt: jobInput.endedAt || existing.endedAt,
         durationSeconds: jobInput.durationSeconds ?? existing.durationSeconds,
@@ -139,6 +142,7 @@ export function upsertRecordingSyncJob(
       userId,
       phone: jobInput.phone,
       leadName: jobInput.leadName || jobInput.phone,
+      direction: jobInput.direction || 'OUTBOUND',
       startedAt: jobInput.startedAt,
       endedAt: jobInput.endedAt || nowIso,
       durationSeconds: Math.max(0, jobInput.durationSeconds || 0),

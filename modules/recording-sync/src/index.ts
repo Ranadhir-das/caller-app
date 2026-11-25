@@ -61,10 +61,21 @@ export type SharedAudioIntent = {
   mimeType: string;
 };
 
+export type DeviceIncomingCall = {
+  callLogId: string;
+  phoneNumber: string;
+  cachedName?: string;
+  startedAtMs: number;
+  endedAtMs: number;
+  durationSeconds: number;
+};
+
 type RecordingSyncNative = {
   hasAudioReadPermission(): boolean;
+  hasCallLogPermission?(): boolean;
   getRequiredAudioPermissionName(): string;
   scanMediaStoreCallRecordings(minModifiedMs: number, maxResults: number): Promise<ScannedRecordingFile[]>;
+  scanRecentIncomingCalls?(minDateMs: number, maxResults: number): Promise<DeviceIncomingCall[]>;
   pickRecordingFolder(initialRelativePath?: string | null): Promise<PickedFolderResult | null>;
   pickAudioFile(): Promise<ScannedRecordingFile | null>;
   checkFolderAccess(treeUri: string): Promise<FolderAccessResult>;
@@ -98,6 +109,40 @@ export function hasAudioReadPermission(): boolean {
   } catch {
     return false;
   }
+}
+
+export function hasCallLogPermission(): boolean {
+  if (!nativeModule || typeof nativeModule.hasCallLogPermission !== 'function') return false;
+  try {
+    return nativeModule.hasCallLogPermission();
+  } catch {
+    return false;
+  }
+}
+
+export async function requestCallLogPermission(): Promise<boolean> {
+  if (Platform.OS !== 'android') return false;
+  if (hasCallLogPermission()) return true;
+  try {
+    const res = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.READ_CALL_LOG, {
+      title: 'Sync Incoming Callback Recordings',
+      message:
+        'Allow Vaani to detect when your CRM leads call you back so incoming call recordings sync automatically. Personal calls are ignored.',
+      buttonPositive: 'Allow',
+      buttonNegative: 'Not Now',
+    });
+    return res === PermissionsAndroid.RESULTS.GRANTED;
+  } catch {
+    return false;
+  }
+}
+
+export async function scanRecentIncomingCalls(
+  minDateMs: number,
+  maxResults = 60
+): Promise<DeviceIncomingCall[]> {
+  if (!nativeModule || typeof nativeModule.scanRecentIncomingCalls !== 'function') return [];
+  return nativeModule.scanRecentIncomingCalls(minDateMs, maxResults);
 }
 
 /** 1-tap standard Android audio permission (eliminates manual folder picking on all brands). */

@@ -57,11 +57,13 @@ export default function HistoryScreen() {
       if (result.skippedReason) {
         Alert.alert('Recording Sync', result.skippedReason);
       } else {
-        const msg =
-          result.uploaded > 0
-            ? `Synced ${result.uploaded} recording(s) to CRM.`
-            : 'All recent recordings are already synced.';
-        Alert.alert('Recording Sync', msg);
+        const parts: string[] = [];
+        if (result.incomingSynced > 0) parts.push(`${result.incomingSynced} incoming callback(s) found`);
+        if (result.uploaded > 0) parts.push(`Synced ${result.uploaded} recording(s)`);
+        Alert.alert(
+          'Recording Sync',
+          parts.length > 0 ? `${parts.join(' • ')}.` : 'All recent recordings are already synced.'
+        );
       }
     } catch (err) {
       Alert.alert('Sync Failed', err instanceof Error ? err.message : 'Please try again.');
@@ -69,6 +71,7 @@ export default function HistoryScreen() {
   };
 
   const [searchText, setSearchText] = useState('');
+  const [selectedDirection, setSelectedDirection] = useState<'ALL' | 'OUTBOUND' | 'INBOUND'>('ALL');
   const [selectedFilter, setSelectedFilter] =
     useState<FilterType>('all');
 
@@ -128,7 +131,11 @@ export default function HistoryScreen() {
         selectedFilter === 'all' ||
         item.outcome === selectedFilter;
 
-      return matchesSearch && matchesFilter;
+      const itemDir = item.direction === 'INBOUND' ? 'INBOUND' : 'OUTBOUND';
+      const matchesDirection =
+        selectedDirection === 'ALL' || itemDir === selectedDirection;
+
+      return matchesSearch && matchesFilter && matchesDirection;
     });
 
     return [...filtered].sort(
@@ -136,7 +143,7 @@ export default function HistoryScreen() {
         new Date(b.calledAt).getTime() -
         new Date(a.calledAt).getTime()
     );
-  }, [callHistory, searchText, selectedFilter]);
+  }, [callHistory, searchText, selectedFilter, selectedDirection]);
 
   const getOutcomeLabel = (
     outcome: CallHistory['outcome']
@@ -323,7 +330,7 @@ export default function HistoryScreen() {
               {maskPhoneNumber(item.phone)}
             </Text>
             <Text style={styles.phone}>
-              {item.isExternal ? 'Direct Call' : 'Lead Call'} • {item.durationSeconds ?? 0}s
+              {item.direction === 'INBOUND' ? '↙ Incoming' : '↗ Outgoing'} • {item.isExternal ? 'Direct' : 'Lead'} • {item.durationSeconds ?? 0}s
               {item.hasRecording ? ' • 🎙️ Synced' : ''}
             </Text>
           </View>
@@ -469,6 +476,34 @@ export default function HistoryScreen() {
           onChangeText={setSearchText}
           autoCapitalize="none"
         />
+      </View>
+
+      {/* Direction Tabs (All / Outgoing / Incoming) */}
+      <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+        {(
+          [
+            { id: 'ALL', label: 'All Calls' },
+            { id: 'OUTBOUND', label: '↗ Outgoing' },
+            { id: 'INBOUND', label: '↙ Incoming' },
+          ] as const
+        ).map((tab) => {
+          const active = selectedDirection === tab.id;
+          return (
+            <Pressable
+              key={tab.id}
+              onPress={() => setSelectedDirection(tab.id)}
+              style={[
+                styles.filterButton,
+                { marginRight: 0, flex: 1, alignItems: 'center', paddingHorizontal: 8 },
+                active && styles.filterButtonSelected,
+              ]}
+            >
+              <Text style={[styles.filterText, active && styles.filterTextSelected]}>
+                {tab.label}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
 
       {/* Filters */}

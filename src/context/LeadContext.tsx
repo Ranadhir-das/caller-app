@@ -346,6 +346,7 @@ export function LeadProvider({
             selected_course?: string | null; selected_course_custom?: string; expected_admission_year?: number | null;
             course_classification?: string; outcome_points?: number; whatsapp_message?: string;
             outcome: string; notes: string; started_at: string; ended_at: string | null;
+            direction?: 'OUTBOUND' | 'INBOUND';
             has_recording?: boolean; recording_duration_seconds?: number | null;
           }>>('/calls/mine/', { token: sessionToken }),
           apiRequest<ApiAvailableLead[]>('/mobile/leads/available/?category=WEBSITE', { token: sessionToken }).catch((err) => {
@@ -382,6 +383,7 @@ export function LeadProvider({
         setCallHistory(historyResponse.map(call => ({
           id: String(call.id), leadId: call.lead == null ? '' : String(call.lead), leadName: call.lead_name || call.phone_number || 'External call',
           phone: call.phone_number || call.lead_phone || '', isExternal: call.lead == null,
+          direction: call.direction === 'INBOUND' ? 'INBOUND' : 'OUTBOUND',
           durationSeconds: call.duration_seconds, followUpDate: call.followup?.scheduled_at, followUpStatus: call.followup?.status, outcome: mapApiStatus(call.outcome),
           selectedCourse: call.selected_course, customCourse: call.selected_course_custom, admissionYear: call.expected_admission_year,
           courseClassification: call.course_classification, outcomePoints: call.outcome_points, whatsappMessage: call.whatsapp_message,

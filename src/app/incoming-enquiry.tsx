@@ -47,7 +47,13 @@ export default function IncomingEnquiryScreen() {
   const { colors, mode } = useAppTheme();
   const { user, token } = useAuth();
   const { refresh, addCallHistory } = useLeads();
-  const params = useLocalSearchParams<{ phone_number?: string }>();
+  const params = useLocalSearchParams<{
+    phone_number?: string;
+    started_at?: string;
+    ended_at?: string;
+    duration_seconds?: string;
+    direction?: string;
+  }>();
 
   const [studentName, setStudentName] = useState('');
   const [phone, setPhone] = useState(params.phone_number || '');
@@ -138,11 +144,17 @@ export default function IncomingEnquiryScreen() {
 
     setSubmitting(true);
     const nowIso = new Date().toISOString();
+    const callDirection =
+      params.direction === 'INBOUND' || source === 'Incoming Call' ? 'INBOUND' : 'OUTBOUND';
+    const parsedDuration = Math.max(0, Number.parseInt(params.duration_seconds || '0', 10) || 0);
+    const callStartedAt = params.started_at || nowIso;
+    const callEndedAt = params.ended_at || nowIso;
     const outcomeBackend = OUTCOMES.find((o) => o.id === selectedOutcome)?.backend || 'INTERESTED';
 
     const payload = {
       client_event_id: newCallId(),
       phone_number: cleanPhone,
+      direction: callDirection,
       create_lead: true,
       student_name: trimmedName,
       preferred_course: selectedCourse,
@@ -150,9 +162,9 @@ export default function IncomingEnquiryScreen() {
       lead_source: source,
       outcome: outcomeBackend,
       notes: notes.trim(),
-      started_at: nowIso,
-      ended_at: nowIso,
-      duration_seconds: 0,
+      started_at: callStartedAt,
+      ended_at: callEndedAt,
+      duration_seconds: parsedDuration,
       ...(selectedOutcome === 'interested'
         ? {
             selected_course: selectedCourse,
@@ -192,11 +204,13 @@ export default function IncomingEnquiryScreen() {
             leadId: response.lead ? String(response.lead) : '',
             leadName: response.lead_name || trimmedName,
             phone: response.phone_number || cleanPhone,
+            direction: callDirection,
             isExternal: false,
-            durationSeconds: 0,
+            durationSeconds: parsedDuration,
             outcome: selectedOutcome as any,
             notes: notes.trim(),
-            calledAt: nowIso,
+            startedAt: callStartedAt,
+            calledAt: callEndedAt,
             selectedCourse: response.selected_course,
             customCourse: response.selected_course_custom,
             admissionYear: response.expected_admission_year,

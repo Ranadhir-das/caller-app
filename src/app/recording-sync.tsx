@@ -40,6 +40,7 @@ import {
 } from '@/services/recordingSyncConfig';
 import {
   attachManualRecordingToCall,
+  enableIncomingCallLogSync,
   enableZeroFolderAutoSync,
   getRecordingSyncSnapshot,
   refreshRecordingSyncSnapshot,
@@ -255,6 +256,7 @@ export default function RecordingSyncScreen() {
         return;
       }
       const lines: string[] = [];
+      if (result.incomingSynced > 0) lines.push(`Incoming callbacks found: ${result.incomingSynced}`);
       if (result.uploaded > 0) lines.push(`Uploaded: ${result.uploaded}`);
       if (result.alreadyUploaded > 0) lines.push(`Already on CRM: ${result.alreadyUploaded}`);
       if (result.unmatched > 0) lines.push(`Not found on device: ${result.unmatched}`);
@@ -490,6 +492,41 @@ export default function RecordingSyncScreen() {
                 </View>
               ) : null}
 
+              <View style={styles.folderPill}>
+                <View style={styles.rowBetween}>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.folderPillLabel}>Incoming Lead Callbacks</Text>
+                    <Text style={styles.folderPillPath}>
+                      {snap.callLogPermissionGranted
+                        ? '● Active — Incoming CRM callbacks & recordings auto-sync (personal calls ignored)'
+                        : 'Optional: Allow Call Log access for 100% instant incoming callback detection'}
+                    </Text>
+                  </View>
+                  {!snap.callLogPermissionGranted ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      style={[styles.smallActionBtn, { marginLeft: 8 }]}
+                      onPress={() => {
+                        if (!user) return;
+                        void enableIncomingCallLogSync(user.id).then((ok) => {
+                          if (ok && token) {
+                            void syncAllRecordingsNow({ userId: user.id, token }).then(() =>
+                              refreshLeads().catch(() => {})
+                            );
+                            Alert.alert(
+                              'Incoming Sync Enabled',
+                              'Incoming callbacks from your CRM leads and their recordings will now sync automatically. Personal numbers are never uploaded.'
+                            );
+                          }
+                        });
+                      }}
+                    >
+                      <Text style={styles.smallActionText}>Enable</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+              </View>
+
               <View style={styles.statsRow}>
                 <View style={styles.statTile}>
                   <Text style={[styles.statVal, { color: colors.primary }]}>{snap.pendingCount}</Text>
@@ -699,10 +736,11 @@ export default function RecordingSyncScreen() {
                     <View style={styles.rowBetween}>
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={styles.jobTitle} numberOfLines={1}>
+                          {job.direction === 'INBOUND' ? '↙ ' : '↗ '}
                           {job.leadName || job.phone}
                         </Text>
                         <Text style={styles.mutedSmall}>
-                          Call #{job.callId} • {job.phone} • {formatDurationSec(job.probedDurationSeconds || job.durationSeconds)}
+                          {job.direction === 'INBOUND' ? 'Incoming' : 'Outgoing'} • Call #{job.callId} • {job.phone} • {formatDurationSec(job.probedDurationSeconds || job.durationSeconds)}
                         </Text>
                       </View>
                       <View style={[styles.statusBadge, { backgroundColor: pill.bg }]}>

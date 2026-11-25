@@ -4,6 +4,7 @@ import { router, usePathname } from 'expo-router';
 import { useAuth } from '@/context/AuthContext';
 import { isCallFlowScreenActive, useLeads } from '@/context/LeadContext';
 import { isCallerCapable } from '@/services/capabilities';
+import CallstateModule, { type CallStateEvent } from '../../modules/callstate/src/CallstateModule';
 import {
   addSharedAudioListener,
   getInitialSharedAudio,
@@ -16,6 +17,7 @@ import {
   processPendingRecordingSync,
   refreshRecordingSyncSnapshot,
   registerCallFlowActivityChecker,
+  scheduleIncomingCallSync,
 } from '@/services/recordingSyncEngine';
 
 /**
@@ -34,12 +36,15 @@ export function RecordingSyncRegistration() {
 
 function AndroidRecordingSyncRegistration() {
   const { user, token, loading } = useAuth();
-  const { callHistory } = useLeads();
+  const { callHistory, refresh } = useLeads();
   const pathname = usePathname();
 
   const seenCallIdsRef = useRef<Set<string>>(new Set());
   const hydratedInitialRef = useRef(false);
   const lastUserIdRef = useRef<number | null>(null);
+  const lastForegroundSyncMsRef = useRef<number>(0);
+  const inboundSawRingingRef = useRef(false);
+  const inboundSawOffhookRef = useRef(false);
 
   const canSync = Boolean(
     !loading &&
@@ -67,29 +72,81 @@ function AndroidRecordingSyncRegistration() {
     }
   }, [user?.id]);
 
-  // Initial snapshot load & foreground auto-retry (never during active calls)
+  // Initial snapshot load & foreground auto-retry (also catches incoming callbacks received while backgrounded)
   useEffect(() => {
     if (!canSync || !user || !token) return;
     let active = true;
 
+    const triggerBackgroundSync = () => {
+      const now = Date.now();
+      if (now - lastForegroundSyncMsRef.current < 15_000) return;
+      lastForegroundSyncMsRef.current = now;
+      void processPendingRecordingSync({
+        userId: user.id,
+        token,
+        manual: false,
+        includeIncoming: true,
+      })
+        .then((res) => {
+          if (active && (res.incomingSynced > 0 || res.uploaded > 0)) {
+            void refresh().catch(() => {});
+          }
+        })
+        .catch(() => {});
+    };
+
     void refreshRecordingSyncSnapshot(user.id).then((snap) => {
       if (!active) return;
-      if (snap.config.autoSyncEnabled && snap.syncReady && snap.pendingCount > 0) {
-        void processPendingRecordingSync({ userId: user.id, token, manual: false }).catch(() => {});
+      if (snap.config.autoSyncEnabled && (snap.syncReady || snap.callLogPermissionGranted)) {
+        triggerBackgroundSync();
       }
     });
 
     const sub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active' && !isCallFlowScreenActive()) {
-        void processPendingRecordingSync({ userId: user.id, token, manual: false }).catch(() => {});
+        triggerBackgroundSync();
       }
     });
+
+    // Observe answered incoming calls (RINGING -> OFFHOOK -> IDLE) when NOT inside outbound dialer flow
+    let callSub: { remove: () => void } | null = null;
+    try {
+      callSub = CallstateModule.addListener('onCallStateChanged', (event: CallStateEvent) => {
+        if (isCallFlowScreenActive()) {
+          inboundSawRingingRef.current = false;
+          inboundSawOffhookRef.current = false;
+          return;
+        }
+        if (event.state === 'RINGING') {
+          inboundSawRingingRef.current = true;
+          inboundSawOffhookRef.current = false;
+        } else if (event.state === 'OFFHOOK' && inboundSawRingingRef.current) {
+          inboundSawOffhookRef.current = true;
+        } else if (event.state === 'IDLE') {
+          const answeredIncoming = inboundSawRingingRef.current && inboundSawOffhookRef.current;
+          inboundSawRingingRef.current = false;
+          inboundSawOffhookRef.current = false;
+          if (answeredIncoming) {
+            scheduleIncomingCallSync({
+              userId: user.id,
+              token,
+              onSynced: () => {
+                if (active) void refresh().catch(() => {});
+              },
+            });
+          }
+        }
+      });
+    } catch {
+      // CallstateModule unavailable
+    }
 
     return () => {
       active = false;
       sub.remove();
+      callSub?.remove();
     };
-  }, [canSync, user?.id, token]);
+  }, [canSync, user?.id, token, refresh]);
 
   // Detect brand-new saved calls appearing in callHistory and enqueue non-blocking recording sync
   useEffect(() => {
@@ -125,6 +182,7 @@ function AndroidRecordingSyncRegistration() {
         callId,
         phone: item.phone,
         leadName: item.leadName,
+        direction: item.direction || 'OUTBOUND',
         startedAt,
         endedAt: item.calledAt,
         durationSeconds: item.durationSeconds || 0,

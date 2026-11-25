@@ -64,6 +64,7 @@ export type Lead = {
 export type CallHistory = {
   selectedCourse?: string | null; customCourse?: string; admissionYear?: number | null;
   courseClassification?: string; outcomePoints?: number; whatsappMessage?: string;
+  direction?: 'OUTBOUND' | 'INBOUND';
   isExternal?: boolean;
   durationSeconds?: number;
   followUpStatus?: string;

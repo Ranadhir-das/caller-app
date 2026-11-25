@@ -381,3 +381,141 @@ test('legacy microphone call recorder stays disabled to guarantee zero calling l
   const policy = loadTs('src/services/recordingPolicy.ts');
   assert.equal(policy.AUTO_CALL_RECORDING_ENABLED, false);
 });
+
+test('incomingCallSync builds CallLog candidates, skips missed calls, and deduplicates 30s buckets', () => {
+  const incoming = loadTs('src/services/incomingCallSync.ts', {
+    '@react-native-async-storage/async-storage': { getItem: async () => null, setItem: async () => {} },
+    'react-native': { Platform: { OS: 'android' } },
+    '../../modules/recording-sync/src': {
+      hasCallLogPermission: () => true,
+      scanRecentIncomingCalls: async () => [],
+    },
+    './api': { API_BASE_URL: 'https://vaaniapp.co.in/api/v1', apiRequest: async () => ({}) },
+    './recordingMatcher': matcher,
+  });
+
+  const t0 = new Date(2026, 10, 25, 13, 0, 0).getTime();
+  const res = incoming.buildCallLogIncomingCandidates([
+    { callLogId: '1', phoneNumber: '+91 9876501234', startedAtMs: t0, endedAtMs: t0 + 95000, durationSeconds: 95 },
+    { callLogId: '2', phoneNumber: '9876501234', startedAtMs: t0 + 5000, endedAtMs: t0 + 100000, durationSeconds: 95 },
+    { callLogId: '3', phoneNumber: '9123456789', startedAtMs: t0 + 60000, endedAtMs: t0 + 60000, durationSeconds: 0 },
+    { callLogId: '4', phoneNumber: '198', startedAtMs: t0 + 70000, endedAtMs: t0 + 80000, durationSeconds: 10 },
+  ]);
+  assert.equal(res.length, 1);
+  assert.equal(res[0].phone_number, '+91 9876501234');
+  assert.equal(res[0].duration_seconds, 95);
+  assert.equal(res[0].source, 'CALL_LOG');
+});
+
+test('incomingCallSync MediaStore fallback catches unclaimed lead callback and ignores existing outbound calls', () => {
+  const incoming = loadTs('src/services/incomingCallSync.ts', {
+    '@react-native-async-storage/async-storage': { getItem: async () => null, setItem: async () => {} },
+    'react-native': { Platform: { OS: 'android' } },
+    '../../modules/recording-sync/src': {
+      hasCallLogPermission: () => false,
+      scanRecentIncomingCalls: async () => [],
+    },
+    './api': { API_BASE_URL: 'https://vaaniapp.co.in/api/v1', apiRequest: async () => ({}) },
+    './recordingMatcher': matcher,
+  });
+
+  const outStart = new Date(2026, 10, 25, 11, 0, 0);
+  const outEnd = new Date(2026, 10, 25, 11, 1, 0);
+  const cbEnd = new Date(2026, 10, 25, 11, 35, 0);
+
+  const knownCalls = [
+    {
+      callId: 501,
+      phone: '9876543210',
+      leadName: 'Priya Sharma',
+      startedAt: outStart.toISOString(),
+      endedAt: outEnd.toISOString(),
+      durationSeconds: 60,
+    },
+  ];
+  const files = [
+    {
+      // Overlaps existing outbound call -> MUST be skipped
+      uri: 'content://media/audio/1',
+      name: 'Call recording 9876543210_261125_110005.m4a',
+      size: 250000,
+      lastModified: outEnd.getTime() + 2000,
+      mimeType: 'audio/mp4',
+      durationMs: 58000,
+    },
+    {
+      // Later incoming callback 35 mins later -> MUST be discovered!
+      uri: 'content://media/audio/2',
+      name: 'Call recording 9876543210_261125_113300.m4a',
+      size: 480000,
+      lastModified: cbEnd.getTime(),
+      mimeType: 'audio/mp4',
+      durationMs: 120000,
+    },
+  ];
+
+  const candidates = incoming.buildMediaStoreIncomingCandidates(files, knownCalls, new Set());
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0].phone_number, '9876543210');
+  assert.equal(candidates[0].duration_seconds, 120);
+  assert.equal(candidates[0].source, 'MEDIASTORE_RECORDING');
+});
+
+test('syncIncomingCallsWithServer caches ignored personal calls and returns matched inbound calls', async () => {
+  const store = new Map();
+  const requests = [];
+  const t0 = Date.now() - 60_000;
+  const incoming = loadTs('src/services/incomingCallSync.ts', {
+    '@react-native-async-storage/async-storage': {
+      getItem: async (k) => store.get(k) ?? null,
+      setItem: async (k, v) => { store.set(k, v); },
+    },
+    'react-native': { Platform: { OS: 'android' } },
+    '../../modules/recording-sync/src': {
+      hasCallLogPermission: () => true,
+      scanRecentIncomingCalls: async () => [
+        { callLogId: '10', phoneNumber: '9876501234', startedAtMs: t0, endedAtMs: t0 + 90_000, durationSeconds: 90 },
+        { callLogId: '11', phoneNumber: '9999900001', startedAtMs: t0 + 10_000, endedAtMs: t0 + 70_000, durationSeconds: 60 },
+      ],
+    },
+    './api': {
+      API_BASE_URL: 'https://vaaniapp.co.in/api/v1',
+      apiRequest: async (url, opts) => {
+        requests.push({ url, body: opts.body });
+        return {
+          synced: [
+            {
+              id: 888,
+              lead: 42,
+              lead_name: 'Aarav Patel',
+              lead_phone: '9876501234',
+              phone_number: '9876501234',
+              direction: 'INBOUND',
+              started_at: new Date(t0).toISOString(),
+              ended_at: new Date(t0 + 90_000).toISOString(),
+              duration_seconds: 90,
+              has_recording: false,
+              created: true,
+            },
+          ],
+          created_count: 1,
+          existing_count: 0,
+          ignored_count: 1,
+        };
+      },
+    },
+    './recordingMatcher': matcher,
+  });
+
+  const first = await incoming.syncIncomingCallsWithServer({ userId: 7, token: 'tok' });
+  assert.equal(first.usedCallLog, true);
+  assert.equal(first.createdCount, 1);
+  assert.equal(first.ignoredCount, 1);
+  assert.equal(requests[0].body.calls.length, 2);
+
+  // Second run without forceRescan skips the cached personal number 9999900001!
+  const second = await incoming.syncIncomingCallsWithServer({ userId: 7, token: 'tok' });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].body.calls.length, 1);
+  assert.equal(requests[1].body.calls[0].phone_number, '9876501234');
+});

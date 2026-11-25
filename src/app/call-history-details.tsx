@@ -228,7 +228,7 @@ export default function CallHistoryDetailsScreen() {
             {call.phone}
           </Text>
           <Text style={styles.studentPhone}>
-            {call.isExternal ? 'Direct Call' : 'Lead Call'} • {call.durationSeconds ?? 0}s
+            {call.direction === 'INBOUND' ? '↙ Incoming Callback' : '↗ Outgoing Call'} • {call.isExternal ? 'Direct Call' : 'Lead Call'} • {call.durationSeconds ?? 0}s
           </Text>
 
           <View
