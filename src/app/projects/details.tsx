@@ -15,7 +15,11 @@ import { useLocalSearchParams } from 'expo-router';
 import { useAuth } from '@/context/AuthContext';
 import { useAppTheme, useAppStyles, AppColors } from '@/context/AppThemeContext';
 import { AnimatedBackButton } from '@/components/AnimatedBackButton';
+import { RequestDueDateExtensionModal } from '@/components/employee/RequestDueDateExtensionModal';
+import { AdminDueDateModal, type AdminDueDateModalMode } from '@/components/employee/AdminDueDateModal';
 import {
+  canProjectRequestExtension,
+  cancelProjectDueDateExtension,
   getProjectDetail,
   requestProjectCompletion,
   updateProjectStatus,
@@ -40,6 +44,8 @@ export default function ProjectDetailsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [extensionModalOpen, setExtensionModalOpen] = useState(false);
+  const [adminDueModalMode, setAdminDueModalMode] = useState<AdminDueDateModalMode | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -121,6 +127,33 @@ export default function ProjectDetailsScreen() {
     );
   };
 
+  const handleCancelExtension = () => {
+    const pendingReq = project?.pending_due_date_request;
+    if (!token || !project || !pendingReq || actionBusy) return;
+    Alert.alert(
+      'Cancel Extension Request',
+      `Cancel pending due-date extension request (${formatProjectDate(pendingReq.requested_due_date)})?`,
+      [
+        { text: 'Keep Request', style: 'cancel' },
+        {
+          text: 'Cancel Request',
+          style: 'destructive',
+          onPress: async () => {
+            setActionBusy(true);
+            try {
+              await cancelProjectDueDateExtension(token, project.id, pendingReq.id);
+              await refreshDetail();
+            } catch (e) {
+              Alert.alert('Cancel Failed', e instanceof Error ? e.message : 'Unable to cancel request.');
+            } finally {
+              setActionBusy(false);
+            }
+          },
+        },
+      ],
+    );
+  };
+
   const openLink = async (url: string) => {
     try {
       const can = await Linking.canOpenURL(url);
@@ -169,6 +202,10 @@ export default function ProjectDetailsScreen() {
   const isTerminal = project.status === 'COMPLETED' || project.status === 'CANCELLED';
   const isPendingReview = project.status === 'PENDING_REVIEW';
   const isNeedsChanges = project.status === 'NEEDS_CHANGES';
+  const eligibleForExtension = canProjectRequestExtension(project);
+  const pendingExt = project.pending_due_date_request || null;
+  const latestExt = project.latest_due_date_request || null;
+  const extHistory = project.due_date_requests || [];
 
   return (
     <SafeAreaView style={styles.container}>
@@ -300,6 +337,180 @@ export default function ProjectDetailsScreen() {
             <Text style={styles.reviewFeedbackBody}>{project.review_comments}</Text>
           </View>
         )}
+
+        {/* Due Date & Extensions Card */}
+        <View style={styles.card}>
+          <View style={styles.cardHeaderRow}>
+            <Text style={styles.cardSectionTitle}>Due Date & Extensions</Text>
+            <Text style={[styles.metaValue, project.is_overdue && { color: colors.danger }]}>
+              {project.is_overdue ? '⚠️ ' : '📅 '}
+              {formatProjectDate(project.due_date)}
+            </Text>
+          </View>
+
+          {pendingExt ? (
+            <View
+              style={[
+                styles.extDetailBox,
+                { backgroundColor: colors.warningSoft, borderColor: colors.warning },
+              ]}
+            >
+              <Text style={[styles.extDetailTitle, { color: colors.warning }]}>
+                ⏳ Extension Request Pending Review
+              </Text>
+              <Text style={styles.extDetailDates}>
+                {formatProjectDate(pendingExt.current_due_date)} → {formatProjectDate(pendingExt.requested_due_date)}
+              </Text>
+              <Text style={styles.extDetailReason}>{pendingExt.reason}</Text>
+              {!!pendingExt.created_at && (
+                <Text style={styles.extDetailMeta}>
+                  Requested by {pendingExt.requested_by_name} on {formatProjectDateTime(pendingExt.created_at)}
+                </Text>
+              )}
+              <View style={styles.extActionRow}>
+                {project.can_review_due_date_request && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Review due date extension request"
+                    disabled={actionBusy}
+                    onPress={() => setAdminDueModalMode('REVIEW')}
+                    style={[styles.extBtnPrimary, { backgroundColor: colors.warning }]}
+                  >
+                    <Text style={styles.extBtnPrimaryText}>✓ Approve / Adjust / Reject</Text>
+                  </Pressable>
+                )}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Cancel pending due date extension request"
+                  disabled={actionBusy}
+                  onPress={handleCancelExtension}
+                  style={[styles.extBtnSecondary, { borderColor: colors.border, backgroundColor: colors.surface }]}
+                >
+                  <Text style={[styles.extBtnSecondaryText, { color: colors.danger }]}>Cancel Request</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : (
+            <>
+              {latestExt && (latestExt.status === 'APPROVED' || latestExt.status === 'REJECTED') && (
+                <View
+                  style={[
+                    styles.extDetailBox,
+                    latestExt.status === 'APPROVED'
+                      ? { backgroundColor: colors.successSoft, borderColor: colors.success }
+                      : { backgroundColor: colors.dangerSoft, borderColor: colors.danger },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.extDetailTitle,
+                      { color: latestExt.status === 'APPROVED' ? colors.success : colors.danger },
+                    ]}
+                  >
+                    {latestExt.status === 'APPROVED'
+                      ? latestExt.was_adjusted
+                        ? '✅ Due Date Approved (Adjusted by Admin)'
+                        : '✅ Due Date Extension Approved'
+                      : '✕ Last Extension Request Rejected'}
+                  </Text>
+                  <Text style={styles.extDetailDates}>
+                    Requested: {formatProjectDate(latestExt.requested_due_date)}
+                    {latestExt.approved_due_date
+                      ? ` • Final Due: ${formatProjectDate(latestExt.approved_due_date)}`
+                      : ''}
+                  </Text>
+                  {!!latestExt.review_note && (
+                    <Text style={styles.extDetailReason}>Admin note: {latestExt.review_note}</Text>
+                  )}
+                  {!!latestExt.reviewed_by_name && (
+                    <Text style={styles.extDetailMeta}>
+                      Reviewed by {latestExt.reviewed_by_name}
+                      {latestExt.reviewed_at ? ` on ${formatProjectDateTime(latestExt.reviewed_at)}` : ''}
+                    </Text>
+                  )}
+                </View>
+              )}
+
+              {eligibleForExtension && (
+                <View style={styles.extActionRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Request Due Date Extension"
+                    disabled={actionBusy}
+                    onPress={() => setExtensionModalOpen(true)}
+                    style={[styles.extBtnPrimary, { backgroundColor: colors.primary }]}
+                  >
+                    <Text style={[styles.extBtnPrimaryText, { color: colors.onPrimary }]}>
+                      📅 Request Due Date Extension
+                    </Text>
+                  </Pressable>
+                </View>
+              )}
+            </>
+          )}
+
+          {project.can_adjust_due_date && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Adjust project due date directly"
+              disabled={actionBusy}
+              onPress={() => setAdminDueModalMode('ADJUST')}
+              style={[styles.extBtnSecondary, { borderColor: colors.primary, backgroundColor: colors.accentSoft }]}
+            >
+              <Text style={[styles.extBtnSecondaryText, { color: colors.primary }]}>
+                🗓️ Admin: Adjust Due Date Directly
+              </Text>
+            </Pressable>
+          )}
+
+          {extHistory.length > 0 && (
+            <View style={styles.extHistoryBlock}>
+              <Text style={styles.extHistoryHeading}>Extension History ({extHistory.length})</Text>
+              {extHistory.slice(0, 6).map((req) => (
+                <View key={req.id} style={[styles.extHistoryItem, { borderColor: colors.border }]}>
+                  <View style={styles.cardHeaderRow}>
+                    <Text
+                      style={[
+                        styles.extHistoryStatus,
+                        {
+                          color:
+                            req.status === 'APPROVED'
+                              ? colors.success
+                              : req.status === 'REJECTED'
+                              ? colors.danger
+                              : req.status === 'PENDING'
+                              ? colors.warning
+                              : colors.muted,
+                        },
+                      ]}
+                    >
+                      {req.status === 'APPROVED' && req.was_adjusted
+                        ? 'Approved (Adjusted)'
+                        : req.status_display}
+                    </Text>
+                    <Text style={styles.extDetailMeta}>
+                      {req.created_at ? formatProjectDate(req.created_at) : ''}
+                    </Text>
+                  </View>
+                  <Text style={styles.extHistoryDates}>
+                    {formatProjectDate(req.current_due_date)} → {formatProjectDate(req.requested_due_date)}
+                    {req.approved_due_date && req.was_adjusted
+                      ? ` (Set: ${formatProjectDate(req.approved_due_date)})`
+                      : ''}
+                  </Text>
+                  <Text style={styles.extHistoryReason} numberOfLines={3}>
+                    {req.reason}
+                  </Text>
+                  {!!req.review_note && (
+                    <Text style={[styles.extDetailMeta, { color: colors.text }]}>
+                      Admin: {req.review_note}
+                    </Text>
+                  )}
+                </View>
+              ))}
+            </View>
+          )}
+        </View>
 
         {/* Lifecycle Status & Actions Card */}
         <View style={styles.card}>
@@ -443,6 +654,23 @@ export default function ProjectDetailsScreen() {
           )}
         </View>
       </ScrollView>
+
+      <RequestDueDateExtensionModal
+        visible={extensionModalOpen}
+        project={project}
+        token={token}
+        onClose={() => setExtensionModalOpen(false)}
+        onUpdated={refreshDetail}
+      />
+
+      <AdminDueDateModal
+        visible={!!adminDueModalMode}
+        mode={adminDueModalMode || 'ADJUST'}
+        project={project}
+        token={token}
+        onClose={() => setAdminDueModalMode(null)}
+        onUpdated={refreshDetail}
+      />
     </SafeAreaView>
   );
 }
@@ -665,6 +893,97 @@ const createStyles = (c: AppColors) =>
       color: '#FFFFFF',
       fontSize: 14,
       fontWeight: '700',
+    },
+    extDetailBox: {
+      padding: 12,
+      borderRadius: 12,
+      borderWidth: 1,
+      gap: 6,
+    },
+    extDetailTitle: {
+      fontSize: 13,
+      fontWeight: '700',
+    },
+    extDetailDates: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: c.text,
+    },
+    extDetailReason: {
+      fontSize: 12.5,
+      lineHeight: 18,
+      color: c.secondary,
+    },
+    extDetailMeta: {
+      fontSize: 11,
+      color: c.muted,
+    },
+    extActionRow: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: 8,
+      marginTop: 4,
+    },
+    extBtnPrimary: {
+      flex: 1,
+      minWidth: 160,
+      paddingVertical: 11,
+      paddingHorizontal: 14,
+      borderRadius: 10,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    extBtnPrimaryText: {
+      color: '#FFFFFF',
+      fontSize: 13,
+      fontWeight: '700',
+    },
+    extBtnSecondary: {
+      paddingVertical: 10,
+      paddingHorizontal: 14,
+      borderRadius: 10,
+      borderWidth: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    extBtnSecondaryText: {
+      fontSize: 13,
+      fontWeight: '700',
+    },
+    extHistoryBlock: {
+      gap: 8,
+      marginTop: 4,
+      paddingTop: 10,
+      borderTopWidth: 1,
+      borderTopColor: c.border,
+    },
+    extHistoryHeading: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: c.muted,
+      textTransform: 'uppercase',
+      letterSpacing: 0.4,
+    },
+    extHistoryItem: {
+      padding: 10,
+      borderRadius: 10,
+      borderWidth: 1,
+      backgroundColor: c.surfaceMuted,
+      gap: 4,
+    },
+    extHistoryStatus: {
+      fontSize: 11.5,
+      fontWeight: '700',
+    },
+    extHistoryDates: {
+      fontSize: 12.5,
+      fontWeight: '600',
+      color: c.text,
+    },
+    extHistoryReason: {
+      fontSize: 12,
+      color: c.secondary,
+      lineHeight: 17,
     },
     sessionsList: {
       gap: 10,

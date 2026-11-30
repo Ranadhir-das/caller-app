@@ -14,19 +14,27 @@ import {
 import * as ImagePicker from 'expo-image-picker';
 import { useAppTheme } from '@/context/AppThemeContext';
 import {
+  type ProjectDueDateExtensionRequest,
+  type ProjectStatus,
   type ProjectWorkEntryForm,
   type ProjectWorkReportStatus,
   PROJECT_WORK_STATUSES,
+  canProjectRequestExtension,
   convertHoursMinutesToTotalMinutes,
   formatMinutesToDuration,
+  formatProjectDate,
 } from '@/services/projects';
 import { DateField, FormInput } from './shared';
 
 export interface AccessibleProjectOption {
   id: number;
   title: string;
-  status?: string;
+  status?: ProjectStatus | string;
   due_date?: string | null;
+  is_overdue?: boolean;
+  can_request_due_date_extension?: boolean;
+  pending_due_date_request?: ProjectDueDateExtensionRequest | null;
+  latest_due_date_request?: ProjectDueDateExtensionRequest | null;
 }
 
 export interface ProjectWorkEntryCardProps {
@@ -38,6 +46,7 @@ export interface ProjectWorkEntryCardProps {
   onRemove: () => void;
   onSelectProject: (projectId: number, projectName: string) => void;
   onOpenDatePicker: () => void;
+  onRequestExtendDueDate?: (projectId: number) => void;
   disabled?: boolean;
 }
 
@@ -50,10 +59,21 @@ export function ProjectWorkEntryCard({
   onRemove,
   onSelectProject,
   onOpenDatePicker,
+  onRequestExtendDueDate,
   disabled = false,
 }: ProjectWorkEntryCardProps) {
   const { colors, mode } = useAppTheme();
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
+
+  const linkedProject = entry.projectId
+    ? accessibleProjects.find((p) => p.id === entry.projectId) || null
+    : null;
+  const linkedCanExtend = linkedProject
+    ? canProjectRequestExtension({
+        status: (linkedProject.status || 'IN_PROGRESS') as ProjectStatus,
+        can_request_due_date_extension: linkedProject.can_request_due_date_extension,
+      })
+    : false;
 
   const totalMinutes = convertHoursMinutesToTotalMinutes(entry.hours, entry.minutes);
   const isOverLimit = totalMinutes > 1440;
@@ -194,10 +214,47 @@ export function ProjectWorkEntryCard({
         />
 
         {entry.projectId && (
-          <View style={[styles.linkedBadge, { backgroundColor: colors.accentSoft }]}>
-            <Text style={[styles.linkedBadgeText, { color: colors.primary }]}>
-              Linked to Project #{entry.projectId}
-            </Text>
+          <View style={styles.linkedMetaWrap}>
+            <View style={[styles.linkedBadge, { backgroundColor: colors.accentSoft }]}>
+              <Text style={[styles.linkedBadgeText, { color: colors.primary }]}>
+                Linked to Project #{entry.projectId}
+                {linkedProject?.due_date ? ` • Due: ${formatProjectDate(linkedProject.due_date)}` : ''}
+              </Text>
+            </View>
+            {linkedProject && linkedCanExtend && onRequestExtendDueDate && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  linkedProject.pending_due_date_request
+                    ? `View pending extension for ${linkedProject.title}`
+                    : `Request due date extension for ${linkedProject.title}`
+                }
+                disabled={disabled}
+                onPress={() => onRequestExtendDueDate(linkedProject.id)}
+                style={({ pressed }) => [
+                  styles.inlineExtendBtn,
+                  linkedProject.pending_due_date_request
+                    ? { backgroundColor: colors.warningSoft, borderColor: colors.warning }
+                    : { backgroundColor: colors.surfaceMuted, borderColor: colors.primary },
+                  pressed && { opacity: 0.8 },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.inlineExtendBtnText,
+                    {
+                      color: linkedProject.pending_due_date_request
+                        ? colors.warning
+                        : colors.primary,
+                    },
+                  ]}
+                >
+                  {linkedProject.pending_due_date_request
+                    ? `⏳ Ext. Pending (${formatProjectDate(linkedProject.pending_due_date_request.requested_due_date)})`
+                    : '📅 Extend Due Date'}
+                </Text>
+              </Pressable>
+            )}
           </View>
         )}
       </View>
@@ -510,6 +567,10 @@ export function ProjectWorkEntryCard({
             <ScrollView style={styles.modalList} contentContainerStyle={{ gap: 8 }}>
               {accessibleProjects.map((p) => {
                 const isSelected = entry.projectId === p.id;
+                const canExt = canProjectRequestExtension({
+                  status: (p.status || 'IN_PROGRESS') as ProjectStatus,
+                  can_request_due_date_extension: p.can_request_due_date_extension,
+                });
                 return (
                   <Pressable
                     key={p.id}
@@ -533,7 +594,7 @@ export function ProjectWorkEntryCard({
                             fontWeight: isSelected ? '700' : '600',
                           },
                         ]}
-                    >
+                      >
                         {p.title}
                       </Text>
                       <View style={styles.projectOptionMeta}>
@@ -543,15 +604,49 @@ export function ProjectWorkEntryCard({
                           </Text>
                         )}
                         {p.due_date && (
-                          <Text style={[styles.projectOptionDue, { color: colors.muted }]}>
-                            Due: {p.due_date}
+                          <Text
+                            style={[
+                              styles.projectOptionDue,
+                              { color: p.is_overdue ? colors.danger : colors.muted },
+                            ]}
+                          >
+                            {p.is_overdue ? '⚠️ Overdue: ' : 'Due: '}
+                            {formatProjectDate(p.due_date)}
                           </Text>
                         )}
                       </View>
                     </View>
-                    {isSelected && (
-                      <Text style={[styles.checkmark, { color: colors.primary }]}>✓</Text>
-                    )}
+                    <View style={styles.pickerRowRight}>
+                      {canExt && onRequestExtendDueDate && (
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Request due date extension for ${p.title}`}
+                          onPress={(e) => {
+                            e.stopPropagation?.();
+                            setProjectPickerOpen(false);
+                            onRequestExtendDueDate(p.id);
+                          }}
+                          style={[
+                            styles.pickerExtendBtn,
+                            p.pending_due_date_request
+                              ? { backgroundColor: colors.warningSoft, borderColor: colors.warning }
+                              : { backgroundColor: colors.surface, borderColor: colors.primary },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.pickerExtendBtnText,
+                              { color: p.pending_due_date_request ? colors.warning : colors.primary },
+                            ]}
+                          >
+                            {p.pending_due_date_request ? '⏳ Pending' : '📅 Extend'}
+                          </Text>
+                        </Pressable>
+                      )}
+                      {isSelected && (
+                        <Text style={[styles.checkmark, { color: colors.primary }]}>✓</Text>
+                      )}
+                    </View>
                   </Pressable>
                 );
               })}
@@ -642,16 +737,48 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
   },
+  linkedMetaWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 2,
+  },
   linkedBadge: {
     alignSelf: 'flex-start',
     paddingHorizontal: 8,
-    paddingVertical: 3,
+    paddingVertical: 4,
     borderRadius: 6,
-    marginTop: 2,
   },
   linkedBadgeText: {
     fontSize: 11,
     fontWeight: '600',
+  },
+  inlineExtendBtn: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  inlineExtendBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  pickerRowRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginLeft: 8,
+  },
+  pickerExtendBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  pickerExtendBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
   },
   durationRow: {
     flexDirection: 'row',

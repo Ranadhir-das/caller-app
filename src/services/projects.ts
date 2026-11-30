@@ -28,6 +28,26 @@ export type ProjectWorkReportSummary = {
   employee__username: string;
 };
 
+export type DueDateExtensionStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
+
+export type ProjectDueDateExtensionRequest = {
+  id: number;
+  project_id: number;
+  requested_by_id: number;
+  requested_by_name: string;
+  current_due_date: string | null;
+  requested_due_date: string;
+  approved_due_date: string | null;
+  reason: string;
+  status: DueDateExtensionStatus;
+  status_display: string;
+  reviewed_by_name: string | null;
+  reviewed_at: string | null;
+  review_note: string;
+  created_at: string | null;
+  was_adjusted: boolean;
+};
+
 export type Project = {
   id: number;
   title: string;
@@ -40,13 +60,36 @@ export type Project = {
   self_created: boolean;
   created_at: string;
   can_request_completion: boolean;
+  can_request_due_date_extension?: boolean;
   is_overdue: boolean;
   review_comments: string;
   completion_requested_at: string | null;
+  pending_due_date_request?: ProjectDueDateExtensionRequest | null;
+  latest_due_date_request?: ProjectDueDateExtensionRequest | null;
 };
 
 export type ProjectDetail = Project & {
+  employee_name?: string;
+  can_adjust_due_date?: boolean;
+  can_review_due_date_request?: boolean;
+  due_date_requests?: ProjectDueDateExtensionRequest[];
   work_reports: ProjectWorkReportSummary[];
+};
+
+export type RequestDueDateExtensionPayload = {
+  requested_due_date: string;
+  reason: string;
+};
+
+export type ReviewDueDateExtensionPayload = {
+  action: 'APPROVE' | 'REJECT';
+  approved_due_date?: string | null;
+  review_note?: string;
+};
+
+export type AdjustProjectDueDatePayload = {
+  due_date: string;
+  reason?: string;
 };
 
 export type CreateProjectPayload = {
@@ -138,6 +181,156 @@ export async function requestProjectCompletion(
       method: 'POST',
     },
   );
+}
+
+/**
+ * Request a due-date extension for an active project.
+ */
+export async function requestProjectDueDateExtension(
+  token: string,
+  projectId: number,
+  payload: RequestDueDateExtensionPayload,
+): Promise<{
+  project_id: number;
+  request: ProjectDueDateExtensionRequest;
+  detail: string;
+}> {
+  return apiRequest(`/mobile/employee/projects/${projectId}/due-date-requests/`, {
+    token,
+    method: 'POST',
+    body: payload,
+  });
+}
+
+/**
+ * Cancel a pending due-date extension request submitted for a project.
+ */
+export async function cancelProjectDueDateExtension(
+  token: string,
+  projectId: number,
+  requestId: number,
+): Promise<{
+  project_id: number;
+  request: ProjectDueDateExtensionRequest;
+  detail: string;
+}> {
+  return apiRequest(`/mobile/employee/projects/${projectId}/due-date-requests/${requestId}/`, {
+    token,
+    method: 'DELETE',
+  });
+}
+
+/**
+ * Management review (approve, approve with adjusted date, or reject) for a pending due-date extension request.
+ */
+export async function reviewProjectDueDateExtension(
+  token: string,
+  projectId: number,
+  requestId: number,
+  payload: ReviewDueDateExtensionPayload,
+): Promise<{
+  project_id: number;
+  due_date: string | null;
+  is_overdue: boolean;
+  request: ProjectDueDateExtensionRequest;
+  detail: string;
+}> {
+  return apiRequest(`/mobile/employee/projects/${projectId}/due-date-requests/${requestId}/review/`, {
+    token,
+    method: 'POST',
+    body: payload,
+  });
+}
+
+/**
+ * Management direct adjustment of a project's due date.
+ */
+export async function adjustProjectDueDate(
+  token: string,
+  projectId: number,
+  payload: AdjustProjectDueDatePayload,
+): Promise<{
+  project_id: number;
+  due_date: string | null;
+  is_overdue: boolean;
+  resolved_request: ProjectDueDateExtensionRequest | null;
+  detail: string;
+}> {
+  return apiRequest(`/mobile/employee/projects/${projectId}/adjust-due-date/`, {
+    token,
+    method: 'POST',
+    body: payload,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Due-Date Extension Helpers & Validation
+// ---------------------------------------------------------------------------
+
+export function getLocalTodayIso(now: Date = new Date()): string {
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function addDaysToIsoDate(baseIso: string, days: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec((baseIso || '').trim());
+  if (!match) return getLocalTodayIso();
+  const dt = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+
+export function getMinimumExtensionDateIso(
+  currentDueDate?: string | null,
+  todayIso: string = getLocalTodayIso(),
+): string {
+  if (!currentDueDate || !/^\d{4}-\d{2}-\d{2}$/.test(currentDueDate)) {
+    return todayIso;
+  }
+  const dayAfterDue = addDaysToIsoDate(currentDueDate, 1);
+  return dayAfterDue > todayIso ? dayAfterDue : todayIso;
+}
+
+export function canProjectRequestExtension(
+  project: Pick<Project, 'status' | 'can_request_due_date_extension'> | null | undefined,
+): boolean {
+  if (!project) return false;
+  if (typeof project.can_request_due_date_extension === 'boolean') {
+    return project.can_request_due_date_extension;
+  }
+  return project.status !== 'COMPLETED' && project.status !== 'CANCELLED';
+}
+
+export function validateDueDateExtensionInput(params: {
+  currentDueDate?: string | null;
+  requestedDueDate: string;
+  reason: string;
+  todayIso?: string;
+}): { valid: boolean; error?: string } {
+  const todayIso = params.todayIso || getLocalTodayIso();
+  const reqDate = (params.requestedDueDate || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(reqDate)) {
+    return { valid: false, error: 'Please select a valid requested due date.' };
+  }
+  if (reqDate < todayIso) {
+    return { valid: false, error: 'Requested due date cannot be in the past.' };
+  }
+  if (params.currentDueDate && /^\d{4}-\d{2}-\d{2}$/.test(params.currentDueDate) && reqDate <= params.currentDueDate) {
+    return {
+      valid: false,
+      error: `Requested due date must be later than the current due date (${formatProjectDate(params.currentDueDate)}).`,
+    };
+  }
+  const cleanReason = (params.reason || '').trim();
+  if (!cleanReason) {
+    return { valid: false, error: 'Please provide a reason for requesting this due-date extension.' };
+  }
+  if (cleanReason.length > 500) {
+    return { valid: false, error: 'Reason cannot exceed 500 characters.' };
+  }
+  return { valid: true };
 }
 
 // ---------------------------------------------------------------------------

@@ -4,6 +4,7 @@ import {
   FlatList,
   Pressable,
   RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -13,7 +14,9 @@ import { router, useFocusEffect } from 'expo-router';
 import { useAuth } from '@/context/AuthContext';
 import { useAppTheme, useAppStyles, AppColors } from '@/context/AppThemeContext';
 import { AnimatedBackButton } from '@/components/AnimatedBackButton';
+import { RequestDueDateExtensionModal } from '@/components/employee/RequestDueDateExtensionModal';
 import {
+  canProjectRequestExtension,
   getProjects,
   Project,
   ProjectStatus,
@@ -22,7 +25,7 @@ import {
   formatProjectDate,
 } from '@/services/projects';
 
-type FilterTab = 'ALL' | 'ACTIVE' | 'REVIEW' | 'CHANGES' | 'COMPLETED';
+type FilterTab = 'ALL' | 'ACTIVE' | 'REVIEW' | 'CHANGES' | 'EXT_PENDING' | 'COMPLETED';
 
 export default function ProjectsListScreen() {
   const { token } = useAuth();
@@ -34,6 +37,7 @@ export default function ProjectsListScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<FilterTab>('ALL');
+  const [extensionTarget, setExtensionTarget] = useState<Project | null>(null);
 
   const fetchProjects = useCallback(
     async (isRefresh = false) => {
@@ -62,14 +66,18 @@ export default function ProjectsListScreen() {
     }, [fetchProjects]),
   );
 
+  const pendingExtensionsCount = projects.filter(p => !!p.pending_due_date_request).length;
+
   const filteredProjects = projects.filter(p => {
     switch (activeTab) {
       case 'ACTIVE':
-        return p.status === 'STARTED' || p.status === 'IN_PROGRESS';
+        return p.status === 'STARTED' || p.status === 'IN_PROGRESS' || p.status === 'ASSIGNED';
       case 'REVIEW':
         return p.status === 'PENDING_REVIEW';
       case 'CHANGES':
         return p.status === 'NEEDS_CHANGES';
+      case 'EXT_PENDING':
+        return !!p.pending_due_date_request;
       case 'COMPLETED':
         return p.status === 'COMPLETED';
       case 'ALL':
@@ -117,6 +125,9 @@ export default function ProjectsListScreen() {
   const renderProjectCard = ({ item }: { item: Project }) => {
     const statusStyle = getStatusStyle(item.status);
     const priorityStyle = getPriorityStyle(item.priority);
+    const eligibleForExtension = canProjectRequestExtension(item);
+    const pendingExt = item.pending_due_date_request || null;
+    const latestExt = item.latest_due_date_request || null;
 
     return (
       <Pressable
@@ -151,6 +162,28 @@ export default function ProjectsListScreen() {
           </View>
         )}
 
+        {/* Due-Date Extension Status Banner */}
+        {pendingExt ? (
+          <View style={[styles.extBanner, { backgroundColor: colors.warningSoft, borderColor: colors.warning }]}>
+            <Text style={[styles.extBannerText, { color: colors.warning }]} numberOfLines={2}>
+              ⏳ Extension Requested → {formatProjectDate(pendingExt.requested_due_date)} (Awaiting admin review)
+            </Text>
+          </View>
+        ) : latestExt && latestExt.status === 'APPROVED' ? (
+          <View style={[styles.extBanner, { backgroundColor: colors.successSoft, borderColor: colors.success }]}>
+            <Text style={[styles.extBannerText, { color: colors.success }]} numberOfLines={2}>
+              ✅ {latestExt.was_adjusted ? 'Due Date Adjusted by Admin' : 'Extension Approved'}:{' '}
+              {formatProjectDate(latestExt.approved_due_date || item.due_date)}
+            </Text>
+          </View>
+        ) : latestExt && latestExt.status === 'REJECTED' ? (
+          <View style={[styles.extBanner, { backgroundColor: colors.dangerSoft, borderColor: colors.danger }]}>
+            <Text style={[styles.extBannerText, { color: colors.danger }]} numberOfLines={2}>
+              ✕ Extension Rejected{latestExt.review_note ? `: ${latestExt.review_note}` : ''}
+            </Text>
+          </View>
+        ) : null}
+
         {/* Metadata Footer */}
         <View style={styles.metaRow}>
           <View style={[styles.priorityBadge, { backgroundColor: priorityStyle.bg }]}>
@@ -174,6 +207,40 @@ export default function ProjectsListScreen() {
             </Text>
           </View>
         </View>
+
+        {/* Quick Due-Date Extension Action Footer */}
+        {eligibleForExtension && (
+          <View style={styles.cardActionRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                pendingExt
+                  ? `View pending extension for ${item.title}`
+                  : `Request due date extension for ${item.title}`
+              }
+              style={({ pressed }) => [
+                styles.extendBtn,
+                pendingExt
+                  ? { backgroundColor: colors.warningSoft, borderColor: colors.warning }
+                  : { backgroundColor: colors.accentSoft, borderColor: colors.primary },
+                pressed && { opacity: 0.8 },
+              ]}
+              onPress={(e) => {
+                e.stopPropagation?.();
+                setExtensionTarget(item);
+              }}
+            >
+              <Text
+                style={[
+                  styles.extendBtnText,
+                  { color: pendingExt ? colors.warning : colors.primary },
+                ]}
+              >
+                {pendingExt ? '⏳ Pending Ext. (View / Cancel)' : '📅 Request Due Date Extension'}
+              </Text>
+            </Pressable>
+          </View>
+        )}
       </Pressable>
     );
   };
@@ -199,32 +266,39 @@ export default function ProjectsListScreen() {
         </Pressable>
       </View>
 
-      {/* Filter Tabs */}
-      <View style={styles.tabsContainer}>
-        {(
-          [
-            ['ALL', 'All'],
-            ['ACTIVE', 'Active'],
-            ['REVIEW', 'In Review'],
-            ['CHANGES', 'Changes'],
-            ['COMPLETED', 'Done'],
-          ] as [FilterTab, string][]
-        ).map(([tabKey, label]) => {
-          const isSelected = activeTab === tabKey;
-          return (
-            <Pressable
-              key={tabKey}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: isSelected }}
-              style={[styles.tabItem, isSelected && { backgroundColor: colors.primary }]}
-              onPress={() => setActiveTab(tabKey)}
-            >
-              <Text style={[styles.tabText, isSelected ? { color: colors.onPrimary, fontWeight: '700' } : { color: colors.muted }]}>
-                {label}
-              </Text>
-            </Pressable>
-          );
-        })}
+      {/* Horizontally Scrollable Filter Tabs (responsive on narrow phones) */}
+      <View style={styles.tabsOuter}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.tabsContainer}
+        >
+          {(
+            [
+              ['ALL', 'All'],
+              ['ACTIVE', 'Active'],
+              ['REVIEW', 'In Review'],
+              ['CHANGES', 'Changes'],
+              ['EXT_PENDING', pendingExtensionsCount > 0 ? `Extensions (${pendingExtensionsCount})` : 'Extensions'],
+              ['COMPLETED', 'Done'],
+            ] as [FilterTab, string][]
+          ).map(([tabKey, label]) => {
+            const isSelected = activeTab === tabKey;
+            return (
+              <Pressable
+                key={tabKey}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: isSelected }}
+                style={[styles.tabItem, isSelected && { backgroundColor: colors.primary }]}
+                onPress={() => setActiveTab(tabKey)}
+              >
+                <Text style={[styles.tabText, isSelected ? { color: colors.onPrimary, fontWeight: '700' } : { color: colors.muted }]}>
+                  {label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
       </View>
 
       {/* Body List */}
@@ -274,6 +348,14 @@ export default function ProjectsListScreen() {
           }
         />
       )}
+
+      <RequestDueDateExtensionModal
+        visible={!!extensionTarget}
+        project={extensionTarget}
+        token={token}
+        onClose={() => setExtensionTarget(null)}
+        onUpdated={() => fetchProjects(true)}
+      />
     </SafeAreaView>
   );
 }
@@ -321,14 +403,48 @@ const createStyles = (c: AppColors) =>
       fontWeight: '700',
       fontSize: 13,
     },
+    tabsOuter: {
+      backgroundColor: c.surface,
+      borderBottomWidth: 1,
+      borderBottomColor: c.border,
+    },
     tabsContainer: {
       flexDirection: 'row',
       paddingHorizontal: 16,
       paddingVertical: 10,
-      gap: 6,
-      backgroundColor: c.surface,
-      borderBottomWidth: 1,
-      borderBottomColor: c.border,
+      gap: 8,
+    },
+    extBanner: {
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+      borderRadius: 10,
+      borderWidth: 1,
+    },
+    extBannerText: {
+      fontSize: 12,
+      fontWeight: '600',
+      lineHeight: 17,
+    },
+    cardActionRow: {
+      borderTopWidth: 1,
+      borderTopColor: c.border,
+      paddingTop: 10,
+      marginTop: 2,
+      flexDirection: 'row',
+      justifyContent: 'flex-end',
+    },
+    extendBtn: {
+      flex: 1,
+      paddingHorizontal: 12,
+      paddingVertical: 9,
+      borderRadius: 10,
+      borderWidth: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    extendBtnText: {
+      fontSize: 12.5,
+      fontWeight: '700',
     },
     tabItem: {
       paddingHorizontal: 12,

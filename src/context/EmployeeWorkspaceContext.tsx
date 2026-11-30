@@ -3,6 +3,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { Alert } from 'react-native';
 import { useAuth } from '@/context/AuthContext';
 import { apiRequest } from '@/services/api';
+import { type ProjectDueDateExtensionRequest } from '@/services/projects';
 import {
   type AttendanceRequestItem,
   type CreateAttendanceRequestPayload,
@@ -44,7 +45,22 @@ export type Workspace = {
   attendance_overview?: EmployeeAttendanceOverview;
   attendance_requests?: AttendanceRequestItem[];
   leaves: { id: number; start_date: string; end_date: string; reason: string; status: string; review_note: string }[];
-  projects: { id: number; title: string; description: string; due_date: string | null; status: string }[];
+  projects: {
+    id: number;
+    title: string;
+    description: string;
+    due_date: string | null;
+    status: string;
+    status_display?: string;
+    priority?: string;
+    priority_display?: string;
+    self_created?: boolean;
+    is_overdue?: boolean;
+    can_request_completion?: boolean;
+    can_request_due_date_extension?: boolean;
+    pending_due_date_request?: ProjectDueDateExtensionRequest | null;
+    latest_due_date_request?: ProjectDueDateExtensionRequest | null;
+  }[];
   reports: {
     id: number;
     date: string;
