@@ -24,8 +24,6 @@ import { KeyboardAwareContainer } from '@/components/KeyboardAwareContainer';
 import {
   type ProjectWorkEntryForm,
   type Project,
-  canProjectRequestExtension,
-  formatProjectDate,
   getProjects,
   createEmptyProjectWorkEntry,
   validateAllProjectWorkEntries,
@@ -35,7 +33,6 @@ import {
 } from '@/services/projects';
 import { ProjectWorkEntryCard } from '@/components/employee/ProjectWorkEntryCard';
 import { DailyProjectSummaryCard } from '@/components/employee/DailyProjectSummaryCard';
-import { RequestDueDateExtensionModal } from '@/components/employee/RequestDueDateExtensionModal';
 
 function ReportPhoto({ id, size }: { id: number; size: number }) {
   const { token } = useAuth();
@@ -70,8 +67,6 @@ export default function MyWorkScreen() {
 
   // Accessible projects list for selection (fetched from backend)
   const [accessibleProjects, setAccessibleProjects] = useState<Project[]>([]);
-  const [extensionModalProject, setExtensionModalProject] = useState<Project | null>(null);
-  const [showAllDueProjects, setShowAllDueProjects] = useState(false);
 
   useEffect(() => {
     let ignore = false;
@@ -128,21 +123,6 @@ export default function MyWorkScreen() {
       latest_due_date_request: p.latest_due_date_request ?? null,
     }));
   }, [accessibleProjects, data?.projects]);
-
-  const activeDueProjects = useMemo(
-    () => combinedProjects.filter((p) => canProjectRequestExtension(p)),
-    [combinedProjects],
-  );
-
-  const openExtendDueDateForProjectId = useCallback(
-    (projectId: number) => {
-      const target = combinedProjects.find((p) => p.id === projectId) || null;
-      if (target) {
-        setExtensionModalProject(target);
-      }
-    },
-    [combinedProjects],
-  );
 
   // Check if today's daily report has already been submitted in the workspace snapshot
   const todaySubmittedReport = useMemo(() => {
@@ -385,129 +365,6 @@ export default function MyWorkScreen() {
                 </View>
               )}
 
-            {/* MY ACTIVE PROJECTS & DUE DATES — quick extension access for every project */}
-            {activeDueProjects.length > 0 && (
-              <View style={[styles.card, projectStyles.dueStripCard]}>
-                <View style={projectStyles.dueStripHeader}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.label, { fontSize: 15, fontWeight: '700' }]}>
-                      My Active Projects & Due Dates ({activeDueProjects.length})
-                    </Text>
-                    <Text style={styles.subtitle}>
-                      Need more time? Request a due-date extension on any project below.
-                    </Text>
-                  </View>
-                </View>
-
-                <View style={{ gap: 8 }}>
-                  {(showAllDueProjects ? activeDueProjects : activeDueProjects.slice(0, 3)).map((proj) => {
-                    const pendingExt = proj.pending_due_date_request || null;
-                    const latestExt = proj.latest_due_date_request || null;
-                    return (
-                      <View
-                        key={proj.id}
-                        style={[
-                          projectStyles.dueProjectRow,
-                          {
-                            backgroundColor: colors.surfaceMuted,
-                            borderColor: proj.is_overdue
-                              ? colors.danger
-                              : pendingExt
-                              ? colors.warning
-                              : colors.border,
-                          },
-                        ]}
-                      >
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={`Open details for ${proj.title}`}
-                          onPress={() =>
-                            router.push({
-                              pathname: '/projects/details',
-                              params: { id: String(proj.id) },
-                            } as never)
-                          }
-                          style={{ flex: 1, minWidth: 140, gap: 3 }}
-                        >
-                          <Text style={[styles.label, { fontWeight: '700' }]} numberOfLines={2}>
-                            {proj.title}
-                          </Text>
-                          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                            <Text
-                              style={[
-                                styles.subtitle,
-                                proj.is_overdue && { color: colors.danger, fontWeight: '700' },
-                              ]}
-                            >
-                              {proj.is_overdue ? '⚠️ Overdue: ' : 'Due: '}
-                              {formatProjectDate(proj.due_date)}
-                            </Text>
-                            <Text style={[styles.subtitle, { color: colors.primary, fontWeight: '600' }]}>
-                              • {proj.status_display || PROJECT_STATUS_LABELS[proj.status] || proj.status}
-                            </Text>
-                          </View>
-                          {pendingExt ? (
-                            <Text style={{ fontSize: 11, fontWeight: '700', color: colors.warning }}>
-                              ⏳ Ext. Requested → {formatProjectDate(pendingExt.requested_due_date)}
-                            </Text>
-                          ) : latestExt && latestExt.status === 'APPROVED' ? (
-                            <Text style={{ fontSize: 11, fontWeight: '600', color: colors.success }}>
-                              ✅ {latestExt.was_adjusted ? 'Adjusted by Admin' : 'Extension Approved'}
-                            </Text>
-                          ) : latestExt && latestExt.status === 'REJECTED' ? (
-                            <Text style={{ fontSize: 11, fontWeight: '600', color: colors.danger }}>
-                              ✕ Extension Rejected
-                            </Text>
-                          ) : null}
-                        </Pressable>
-
-                        <Pressable
-                          accessibilityRole="button"
-                          accessibilityLabel={
-                            pendingExt
-                              ? `View pending extension for ${proj.title}`
-                              : `Request due date extension for ${proj.title}`
-                          }
-                          disabled={isActionBusy}
-                          onPress={() => setExtensionModalProject(proj)}
-                          style={({ pressed }) => [
-                            projectStyles.dueExtendBtn,
-                            pendingExt
-                              ? { backgroundColor: colors.warningSoft, borderColor: colors.warning }
-                              : { backgroundColor: colors.accentSoft, borderColor: colors.primary },
-                            pressed && { opacity: 0.8 },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              projectStyles.dueExtendBtnText,
-                              { color: pendingExt ? colors.warning : colors.primary },
-                            ]}
-                          >
-                            {pendingExt ? '⏳ Pending' : '📅 Extend Due'}
-                          </Text>
-                        </Pressable>
-                      </View>
-                    );
-                  })}
-                </View>
-
-                {activeDueProjects.length > 3 && (
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => setShowAllDueProjects((prev) => !prev)}
-                    style={projectStyles.toggleAllBtn}
-                  >
-                    <Text style={{ fontSize: 12.5, fontWeight: '700', color: colors.primary }}>
-                      {showAllDueProjects
-                        ? 'Show fewer projects ▴'
-                        : `Show all ${activeDueProjects.length} active projects ▾`}
-                    </Text>
-                  </Pressable>
-                )}
-              </View>
-            )}
-
             {/* 1. Project Work Entry Cards */}
             {projectEntries.map((project, index) => (
               <ProjectWorkEntryCard
@@ -522,7 +379,6 @@ export default function MyWorkScreen() {
                   handleSelectProject(index, projId, projName)
                 }
                 onOpenDatePicker={() => setActiveDatePickerIndex(index)}
-                onRequestExtendDueDate={openExtendDueDateForProjectId}
                 disabled={isActionBusy}
               />
             ))}
@@ -816,39 +672,6 @@ export default function MyWorkScreen() {
                                 </Text>
                               </Pressable>
                             )}
-
-                            {isLinked &&
-                              isProjectWorker &&
-                              (() => {
-                                const matchedProj = combinedProjects.find((proj) => proj.id === p.project_id);
-                                if (!matchedProj || !canProjectRequestExtension(matchedProj)) return null;
-                                const hasPending = !!matchedProj.pending_due_date_request;
-                                return (
-                                  <Pressable
-                                    accessibilityRole="button"
-                                    accessibilityLabel={`Request due date extension for ${matchedProj.title}`}
-                                    onPress={() => setExtensionModalProject(matchedProj)}
-                                    style={[
-                                      projectStyles.historyExtendChip,
-                                      hasPending
-                                        ? { backgroundColor: colors.warningSoft, borderColor: colors.warning }
-                                        : { backgroundColor: colors.accentSoft, borderColor: colors.primary },
-                                    ]}
-                                  >
-                                    <Text
-                                      style={{
-                                        fontSize: 11,
-                                        fontWeight: '700',
-                                        color: hasPending ? colors.warning : colors.primary,
-                                      }}
-                                    >
-                                      {hasPending
-                                        ? `⏳ Extension Pending (${formatProjectDate(matchedProj.pending_due_date_request!.requested_due_date)})`
-                                        : '📅 Request Due Date Extension'}
-                                    </Text>
-                                  </Pressable>
-                                );
-                              })()}
                           </View>
                         );
                       })}
@@ -886,14 +709,6 @@ export default function MyWorkScreen() {
           </View>
         )}
       </KeyboardAwareContainer>
-
-      <RequestDueDateExtensionModal
-        visible={!!extensionModalProject}
-        project={extensionModalProject}
-        token={token}
-        onClose={() => setExtensionModalProject(null)}
-        onUpdated={handleRefresh}
-      />
     </SafeAreaView>
   );
 }
@@ -919,49 +734,5 @@ const projectStyles = StyleSheet.create({
   addProjectText: {
     fontSize: 14,
     fontWeight: '700',
-  },
-  dueStripCard: {
-    gap: 10,
-  },
-  dueStripHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  dueProjectRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    padding: 12,
-    borderRadius: 12,
-    borderWidth: 1,
-  },
-  dueExtendBtn: {
-    paddingHorizontal: 11,
-    paddingVertical: 8,
-    borderRadius: 10,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  dueExtendBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  toggleAllBtn: {
-    alignSelf: 'center',
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-  },
-  historyExtendChip: {
-    alignSelf: 'flex-start',
-    marginTop: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 8,
-    borderWidth: 1,
   },
 });

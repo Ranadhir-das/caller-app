@@ -14,9 +14,7 @@ import { router, useFocusEffect } from 'expo-router';
 import { useAuth } from '@/context/AuthContext';
 import { useAppTheme, useAppStyles, AppColors } from '@/context/AppThemeContext';
 import { AnimatedBackButton } from '@/components/AnimatedBackButton';
-import { RequestDueDateExtensionModal } from '@/components/employee/RequestDueDateExtensionModal';
 import {
-  canProjectRequestExtension,
   getProjects,
   Project,
   ProjectStatus,
@@ -37,7 +35,6 @@ export default function ProjectsListScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<FilterTab>('ALL');
-  const [extensionTarget, setExtensionTarget] = useState<Project | null>(null);
 
   const fetchProjects = useCallback(
     async (isRefresh = false) => {
@@ -125,7 +122,6 @@ export default function ProjectsListScreen() {
   const renderProjectCard = ({ item }: { item: Project }) => {
     const statusStyle = getStatusStyle(item.status);
     const priorityStyle = getPriorityStyle(item.priority);
-    const eligibleForExtension = canProjectRequestExtension(item);
     const pendingExt = item.pending_due_date_request || null;
     const latestExt = item.latest_due_date_request || null;
 
@@ -207,40 +203,6 @@ export default function ProjectsListScreen() {
             </Text>
           </View>
         </View>
-
-        {/* Quick Due-Date Extension Action Footer */}
-        {eligibleForExtension && (
-          <View style={styles.cardActionRow}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                pendingExt
-                  ? `View pending extension for ${item.title}`
-                  : `Request due date extension for ${item.title}`
-              }
-              style={({ pressed }) => [
-                styles.extendBtn,
-                pendingExt
-                  ? { backgroundColor: colors.warningSoft, borderColor: colors.warning }
-                  : { backgroundColor: colors.accentSoft, borderColor: colors.primary },
-                pressed && { opacity: 0.8 },
-              ]}
-              onPress={(e) => {
-                e.stopPropagation?.();
-                setExtensionTarget(item);
-              }}
-            >
-              <Text
-                style={[
-                  styles.extendBtnText,
-                  { color: pendingExt ? colors.warning : colors.primary },
-                ]}
-              >
-                {pendingExt ? '⏳ Pending Ext. (View / Cancel)' : '📅 Request Due Date Extension'}
-              </Text>
-            </Pressable>
-          </View>
-        )}
       </Pressable>
     );
   };
@@ -348,14 +310,6 @@ export default function ProjectsListScreen() {
           }
         />
       )}
-
-      <RequestDueDateExtensionModal
-        visible={!!extensionTarget}
-        project={extensionTarget}
-        token={token}
-        onClose={() => setExtensionTarget(null)}
-        onUpdated={() => fetchProjects(true)}
-      />
     </SafeAreaView>
   );
 }
@@ -424,27 +378,6 @@ const createStyles = (c: AppColors) =>
       fontSize: 12,
       fontWeight: '600',
       lineHeight: 17,
-    },
-    cardActionRow: {
-      borderTopWidth: 1,
-      borderTopColor: c.border,
-      paddingTop: 10,
-      marginTop: 2,
-      flexDirection: 'row',
-      justifyContent: 'flex-end',
-    },
-    extendBtn: {
-      flex: 1,
-      paddingHorizontal: 12,
-      paddingVertical: 9,
-      borderRadius: 10,
-      borderWidth: 1,
-      alignItems: 'center',
-      justifyContent: 'center',
-    },
-    extendBtnText: {
-      fontSize: 12.5,
-      fontWeight: '700',
     },
     tabItem: {
       paddingHorizontal: 12,

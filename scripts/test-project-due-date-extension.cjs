@@ -196,22 +196,24 @@ async function run() {
     assert.strictEqual(apiCalls[3].opts.method, 'POST');
   });
 
-  await test('UI screens and components wire RequestDueDateExtensionModal across all IT/Video Editor touchpoints', () => {
+  await test('UI keeps extend due-date button exclusively on Project Details page', () => {
     const projectsIndex = fs.readFileSync(path.join(ROOT, 'src/app/projects/index.tsx'), 'utf8');
     const projectsDetail = fs.readFileSync(path.join(ROOT, 'src/app/projects/details.tsx'), 'utf8');
     const workScreen = fs.readFileSync(path.join(ROOT, 'src/app/employee/work.tsx'), 'utf8');
     const entryCard = fs.readFileSync(path.join(ROOT, 'src/components/employee/ProjectWorkEntryCard.tsx'), 'utf8');
 
-    assert.ok(projectsIndex.includes('RequestDueDateExtensionModal'), 'projects/index.tsx mounts extension modal');
-    assert.ok(projectsIndex.includes('Request Due Date Extension'), 'projects/index.tsx renders extend button');
+    // Kept ONLY on Project Details
     assert.ok(projectsDetail.includes('RequestDueDateExtensionModal'), 'projects/details.tsx mounts extension modal');
     assert.ok(projectsDetail.includes('AdminDueDateModal'), 'projects/details.tsx mounts admin due-date modal');
     assert.ok(projectsDetail.includes('Due Date & Extensions'), 'projects/details.tsx renders Due Date & Extensions section');
-    assert.ok(workScreen.includes('RequestDueDateExtensionModal'), 'employee/work.tsx mounts extension modal');
-    assert.ok(workScreen.includes('My Active Projects & Due Dates'), 'employee/work.tsx renders active projects due-date strip');
-    assert.ok(workScreen.includes('onRequestExtendDueDate'), 'employee/work.tsx wires extend callback into entry cards');
-    assert.ok(entryCard.includes('onRequestExtendDueDate'), 'ProjectWorkEntryCard supports inline extend callback');
-    assert.ok(entryCard.includes('Extend Due Date'), 'ProjectWorkEntryCard renders inline extend due date action');
+    assert.ok(projectsDetail.includes('Request Due Date Extension'), 'projects/details.tsx renders Request Due Date Extension button');
+
+    // Removed from list & work report cards to avoid clutter
+    assert.ok(!projectsIndex.includes('RequestDueDateExtensionModal'), 'projects/index.tsx does not mount extension modal');
+    assert.ok(!projectsIndex.includes('Request Due Date Extension'), 'projects/index.tsx does not duplicate extend button');
+    assert.ok(!workScreen.includes('RequestDueDateExtensionModal'), 'employee/work.tsx does not mount extension modal');
+    assert.ok(!workScreen.includes('Extend Due'), 'employee/work.tsx does not duplicate extend buttons');
+    assert.ok(!entryCard.includes('Extend Due Date'), 'ProjectWorkEntryCard does not duplicate extend button');
   });
 
   console.log(`\nALL ${passed} MOBILE DUE-DATE EXTENSION TESTS PASSED.`);
