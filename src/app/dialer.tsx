@@ -22,11 +22,11 @@ import CallstateModule, {
 } from '../../modules/callstate/src/CallstateModule';
 
 export default function DialerScreen() {
-  const params = useLocalSearchParams<{ id?: string; direct?: string; phone_number?: string; isClaimed?: string }>();
+  const params = useLocalSearchParams<{ id?: string; direct?: string; phone_number?: string; isClaimed?: string; enquiry_id?: string }>();
   const { leads } = useLeads();
   const { user } = useAuth();
   const targetId = params.id || (params.direct === '1' ? params.phone_number : leads.find(lead => lead.status === 'pending')?.id);
-  return <ActiveDialer key={`${user?.id}:${params.direct}:${targetId}`} />;
+  return <ActiveDialer key={`${user?.id}:${params.direct}:${params.enquiry_id || ''}:${targetId}`} />;
 }
 
 function ActiveDialer() {
@@ -48,6 +48,7 @@ function ActiveDialer() {
     name?: string;
     isClaimed?: string;
     service_code?: string;
+    enquiry_id?: string;
   }>();
 
   // --------------------------------------------------
@@ -274,31 +275,33 @@ function ActiveDialer() {
       if (!user) throw new Error('Please sign in to save the call.');
       const endedIso = callEndedAtRef.current || new Date().toISOString();
       callEndedAtRef.current = endedIso;
-      if (!getCachedCallDraft(user.id, draftIdRef.current)) {
-        await saveCallDraft({
-          id: draftIdRef.current,
-          userId: user.id,
-          phone: currentLead.phone,
-          name: currentLead.name,
-          leadId: currentLead.id || undefined,
-          direct,
-          serviceCode: params.service_code || ('serviceCode' in currentLead ? currentLead.serviceCode : undefined),
-          startedAt: callStartedAtRef.current || undefined,
-          endedAt: endedIso,
-          durationSeconds: callDurationSecondsRef.current,
-          recordingPath,
-        });
-      } else {
-        // Updates in-memory draft cache synchronously so CallOutcomeScreen mounts in 0ms,
-        // while persisting to AsyncStorage via the serialized write queue.
-        void patchCallDraft(user.id, draftIdRef.current, {
-          startedAt: callStartedAtRef.current || undefined,
-          endedAt: endedIso,
-          durationSeconds: callDurationSecondsRef.current,
-          recordingPath,
-        }).catch(error => {
-          console.warn('DIALER: Background draft patch warning:', error);
-        });
+      if (!params.enquiry_id) {
+        if (!getCachedCallDraft(user.id, draftIdRef.current)) {
+          await saveCallDraft({
+            id: draftIdRef.current,
+            userId: user.id,
+            phone: currentLead.phone,
+            name: currentLead.name,
+            leadId: currentLead.id || undefined,
+            direct,
+            serviceCode: params.service_code || ('serviceCode' in currentLead ? currentLead.serviceCode : undefined),
+            startedAt: callStartedAtRef.current || undefined,
+            endedAt: endedIso,
+            durationSeconds: callDurationSecondsRef.current,
+            recordingPath,
+          });
+        } else {
+          // Updates in-memory draft cache synchronously so CallOutcomeScreen mounts in 0ms,
+          // while persisting to AsyncStorage via the serialized write queue.
+          void patchCallDraft(user.id, draftIdRef.current, {
+            startedAt: callStartedAtRef.current || undefined,
+            endedAt: endedIso,
+            durationSeconds: callDurationSecondsRef.current,
+            recordingPath,
+          }).catch(error => {
+            console.warn('DIALER: Background draft patch warning:', error);
+          });
+        }
       }
     } catch (error) {
       navigatingRef.current = false;
@@ -312,6 +315,17 @@ function ActiveDialer() {
     );
 
     if (!mountedRef.current) return;
+    if (params.enquiry_id) {
+      router.replace({
+        pathname: '/enquiry-details' as never,
+        params: {
+          id: params.enquiry_id,
+          after_call: '1',
+          callback_duration: String(callDurationSecondsRef.current),
+        },
+      });
+      return;
+    }
     router.replace({
       pathname: '/call-outcome',
       params: {
@@ -698,7 +712,7 @@ function ActiveDialer() {
 
     // Pre-save the call draft and pre-check permissions during the 3-second countdown
     // so that when the countdown reaches 0, CallstateModule.startCall launches immediately.
-    if (user && !draftPreSavedRef.current) {
+    if (user && !draftPreSavedRef.current && !params.enquiry_id) {
       draftPreSavedRef.current = true;
       void saveCallDraft({
         id: draftIdRef.current,
@@ -1119,6 +1133,10 @@ function ActiveDialer() {
       if (isClaimedWebsiteLead) {
         void releaseTemporaryClaim('Caller stopped direct dialer');
       }
+      if (params.enquiry_id) {
+        router.replace({ pathname: '/enquiry-details' as never, params: { id: params.enquiry_id } });
+        return;
+      }
       router.replace('/direct-dialer');
       return;
     }
@@ -1319,6 +1337,8 @@ function ActiveDialer() {
                   if (isClaimedWebsiteLead) {
                     await releaseTemporaryClaim('Caller confirmed call did not start');
                     router.replace('/');
+                  } else if (params.enquiry_id) {
+                    router.replace({ pathname: '/enquiry-details' as never, params: { id: params.enquiry_id } });
                   } else {
                     router.replace('/direct-dialer');
                   }

@@ -70,12 +70,37 @@ export type DeviceIncomingCall = {
   durationSeconds: number;
 };
 
+export type DeviceIncomingOrMissedCall = DeviceIncomingCall & {
+  callType: 'RECEIVED' | 'MISSED';
+  rawType?: number;
+};
+
+export type AudioPlaybackState = {
+  active: boolean;
+  playing: boolean;
+  completed: boolean;
+  durationMs: number;
+  positionMs: number;
+  source?: string | null;
+  error?: string | null;
+};
+
 type RecordingSyncNative = {
   hasAudioReadPermission(): boolean;
   hasCallLogPermission?(): boolean;
   getRequiredAudioPermissionName(): string;
   scanMediaStoreCallRecordings(minModifiedMs: number, maxResults: number): Promise<ScannedRecordingFile[]>;
   scanRecentIncomingCalls?(minDateMs: number, maxResults: number): Promise<DeviceIncomingCall[]>;
+  scanAllRecentIncomingAndMissedCalls?(
+    minDateMs: number,
+    maxResults: number
+  ): Promise<DeviceIncomingOrMissedCall[]>;
+  playAudio?(source: string, authHeader?: string | null): Promise<AudioPlaybackState>;
+  pauseAudio?(): Promise<AudioPlaybackState>;
+  resumeAudio?(): Promise<AudioPlaybackState>;
+  seekAudio?(positionMs: number): Promise<AudioPlaybackState>;
+  stopAudio?(): Promise<AudioPlaybackState>;
+  getAudioPlaybackState?(): AudioPlaybackState;
   pickRecordingFolder(initialRelativePath?: string | null): Promise<PickedFolderResult | null>;
   pickAudioFile(): Promise<ScannedRecordingFile | null>;
   checkFolderAccess(treeUri: string): Promise<FolderAccessResult>;
@@ -143,6 +168,64 @@ export async function scanRecentIncomingCalls(
 ): Promise<DeviceIncomingCall[]> {
   if (!nativeModule || typeof nativeModule.scanRecentIncomingCalls !== 'function') return [];
   return nativeModule.scanRecentIncomingCalls(minDateMs, maxResults);
+}
+
+export async function scanAllRecentIncomingAndMissedCalls(
+  minDateMs: number,
+  maxResults = 100
+): Promise<DeviceIncomingOrMissedCall[]> {
+  if (!nativeModule || typeof nativeModule.scanAllRecentIncomingAndMissedCalls !== 'function') return [];
+  return nativeModule.scanAllRecentIncomingAndMissedCalls(minDateMs, maxResults);
+}
+
+const EMPTY_PLAYBACK_STATE: AudioPlaybackState = {
+  active: false,
+  playing: false,
+  completed: false,
+  durationMs: 0,
+  positionMs: 0,
+  source: null,
+  error: null,
+};
+
+export function isNativeAudioPlayerAvailable(): boolean {
+  return Boolean(nativeModule && typeof nativeModule.playAudio === 'function');
+}
+
+export async function playNativeAudio(source: string, authHeader?: string | null): Promise<AudioPlaybackState> {
+  if (!nativeModule || typeof nativeModule.playAudio !== 'function') {
+    throw new Error('Audio playback requires the latest Android app build.');
+  }
+  return nativeModule.playAudio(source, authHeader ?? null);
+}
+
+export async function pauseNativeAudio(): Promise<AudioPlaybackState> {
+  if (!nativeModule || typeof nativeModule.pauseAudio !== 'function') return EMPTY_PLAYBACK_STATE;
+  return nativeModule.pauseAudio();
+}
+
+export async function resumeNativeAudio(): Promise<AudioPlaybackState> {
+  if (!nativeModule || typeof nativeModule.resumeAudio !== 'function') return EMPTY_PLAYBACK_STATE;
+  return nativeModule.resumeAudio();
+}
+
+export async function seekNativeAudio(positionMs: number): Promise<AudioPlaybackState> {
+  if (!nativeModule || typeof nativeModule.seekAudio !== 'function') return EMPTY_PLAYBACK_STATE;
+  return nativeModule.seekAudio(Math.max(0, Math.round(positionMs)));
+}
+
+export async function stopNativeAudio(): Promise<AudioPlaybackState> {
+  if (!nativeModule || typeof nativeModule.stopAudio !== 'function') return EMPTY_PLAYBACK_STATE;
+  return nativeModule.stopAudio();
+}
+
+export function getNativeAudioPlaybackState(): AudioPlaybackState {
+  if (!nativeModule || typeof nativeModule.getAudioPlaybackState !== 'function') return EMPTY_PLAYBACK_STATE;
+  try {
+    return nativeModule.getAudioPlaybackState();
+  } catch {
+    return EMPTY_PLAYBACK_STATE;
+  }
 }
 
 /** 1-tap standard Android audio permission (eliminates manual folder picking on all brands). */

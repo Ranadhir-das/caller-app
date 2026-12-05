@@ -17,6 +17,9 @@ const icons: Record<string, ImageSourcePropType> = {
 
 function TabIcon({ name, selected, accent = BLUE, inactive = '#A7C8FF' }: { name: string; selected: boolean; accent?: string; inactive?: string }) {
   const color = selected ? accent : inactive;
+  if (name === 'enquiries') {
+    return <VectorIcon name="phone-incoming" color={color} size={20} />;
+  }
   if (name === 'add-lead') {
     return <VectorIcon name="user-plus" color={color} size={22} />;
   }
@@ -135,8 +138,8 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     gap: 2,
     paddingVertical: 5,
-    paddingHorizontal: 2,
-    marginHorizontal: 2,
+    paddingHorizontal: 1,
+    marginHorizontal: 1,
   },
   selected: {
     backgroundColor: '#FFFFFF',
@@ -147,11 +150,11 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   icon: {
-    width: 22,
-    height: 22,
+    width: 20,
+    height: 20,
   },
   label: {
-    fontSize: 10.5,
+    fontSize: 10,
     fontWeight: '600',
     textAlign: 'center',
   },

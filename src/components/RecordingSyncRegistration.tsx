@@ -19,6 +19,7 @@ import {
   registerCallFlowActivityChecker,
   scheduleIncomingCallSync,
 } from '@/services/recordingSyncEngine';
+import { syncDeviceEnquiryCalls } from '@/services/enquiryCalls';
 
 /**
  * Global zero-lag background coordinator for OEM Call Recording Auto-Sync:
@@ -93,6 +94,12 @@ function AndroidRecordingSyncRegistration() {
           }
         })
         .catch(() => {});
+      void syncDeviceEnquiryCalls({
+        userId: user.id,
+        token,
+        lookbackDays: 3,
+        uploadRecordings: true,
+      }).catch(() => {});
     };
 
     void refreshRecordingSyncSnapshot(user.id).then((snap) => {
@@ -123,6 +130,7 @@ function AndroidRecordingSyncRegistration() {
         } else if (event.state === 'OFFHOOK' && inboundSawRingingRef.current) {
           inboundSawOffhookRef.current = true;
         } else if (event.state === 'IDLE') {
+          const wasIncomingRinging = inboundSawRingingRef.current;
           const answeredIncoming = inboundSawRingingRef.current && inboundSawOffhookRef.current;
           inboundSawRingingRef.current = false;
           inboundSawOffhookRef.current = false;
@@ -134,6 +142,17 @@ function AndroidRecordingSyncRegistration() {
                 if (active) void refresh().catch(() => {});
               },
             });
+          }
+          if (wasIncomingRinging) {
+            setTimeout(() => {
+              if (!active || isCallFlowScreenActive()) return;
+              void syncDeviceEnquiryCalls({
+                userId: user.id,
+                token,
+                lookbackDays: 2,
+                uploadRecordings: true,
+              }).catch(() => {});
+            }, 3000);
           }
         }
       });

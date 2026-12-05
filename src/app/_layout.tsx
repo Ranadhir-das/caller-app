@@ -171,6 +171,7 @@ function AppNavigator() {
           <Stack.Screen name="(tabs)" />
           <Stack.Screen name="lead-details" />
           <Stack.Screen name="call-history-details" />
+          <Stack.Screen name="enquiry-details" />
           <Stack.Screen name="incoming-enquiry" />
           <Stack.Screen name="follow-up-details" />
           <Stack.Screen name="call-outcome" />

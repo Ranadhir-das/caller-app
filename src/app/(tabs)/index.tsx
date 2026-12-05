@@ -14,6 +14,12 @@ import { useLeads } from '@/context/LeadContext';
 import { useAuth } from '@/context/AuthContext';
 import { LeadPieChart } from '@/components/LeadPieChart';
 import { CallerAvatar } from '@/components/CallerAvatar';
+import {
+  getCachedEnquiryCounts,
+  listEnquiryCalls,
+  subscribeEnquiryCounts,
+  type EnquiryCounts,
+} from '@/services/enquiryCalls';
 
 function getGreeting() {
   const hour = new Date().getHours();
@@ -25,10 +31,13 @@ function getGreeting() {
 export default function HomeScreen() {
   const styles = useAppStyles(createStyles);
   const { colors } = useAppTheme();
-  const { user } = useAuth();
+  const { user, token } = useAuth();
   const displayName = user?.name?.trim() || user?.username || 'Caller';
   const [clock, setClock] = useState(Date.now);
   const [greeting, setGreeting] = useState(getGreeting);
+  const [enquiryCounts, setEnquiryCounts] = useState<EnquiryCounts>(getCachedEnquiryCounts);
+
+  useEffect(() => subscribeEnquiryCounts(setEnquiryCounts), []);
 
   useEffect(() => {
     const refreshGreeting = () => { setGreeting(getGreeting()); setClock(Date.now()); };
@@ -47,9 +56,12 @@ export default function HomeScreen() {
   useFocusEffect(useCallback(() => {
     dialerNavLockRef.current = false;
     void refresh();
+    if (token) {
+      void listEnquiryCalls(token, { days: '7', limit: 1 }).catch(() => {});
+    }
     const timer = setInterval(() => { if (AppState.currentState === 'active') void refresh(); }, 60_000);
     return () => clearInterval(timer);
-  }, [refresh]));
+  }, [refresh, token]));
   const recentActivity = useMemo(
     () =>
       callHistory
@@ -256,6 +268,33 @@ export default function HomeScreen() {
             </View>
           </Pressable>
         </View>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Open incoming and missed enquiry calls"
+          style={styles.enquiryWidgetCard}
+          onPress={() => router.push('/(tabs)/enquiries' as never)}
+        >
+          <View style={styles.enquiryWidgetIconWrap}>
+            <Text style={styles.enquiryWidgetIcon}>📥</Text>
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.enquiryWidgetTitle}>Incoming &amp; Missed Enquiries</Text>
+            <Text style={styles.enquiryWidgetSub}>
+              {enquiryCounts.open > 0
+                ? `${enquiryCounts.pending_received} received · ${enquiryCounts.pending_missed} missed awaiting outcome`
+                : 'Scan incoming & missed calls outside CRM leads'}
+            </Text>
+          </View>
+          <View style={styles.enquiryWidgetRight}>
+            {enquiryCounts.open > 0 ? (
+              <View style={styles.enquiryWidgetBadge}>
+                <Text style={styles.enquiryWidgetBadgeText}>{enquiryCounts.open}</Text>
+              </View>
+            ) : null}
+            <Text style={styles.enquiryWidgetArrow}>›</Text>
+          </View>
+        </Pressable>
       </View>
 
       <View style={styles.section}>
@@ -1354,5 +1393,61 @@ progressText: {
     color: colors.text,
   fontSize: 14,
   fontWeight: '600',
+},
+enquiryWidgetCard: {
+  marginTop: 12,
+  flexDirection: 'row',
+  alignItems: 'center',
+  gap: 12,
+  backgroundColor: colors.surface,
+  borderRadius: 14,
+  padding: 13,
+  borderWidth: 1,
+  borderColor: colors.border,
+},
+enquiryWidgetIconWrap: {
+  width: 40,
+  height: 40,
+  borderRadius: 12,
+  backgroundColor: colors.accentSoft,
+  alignItems: 'center',
+  justifyContent: 'center',
+},
+enquiryWidgetIcon: {
+  fontSize: 19,
+},
+enquiryWidgetTitle: {
+  fontSize: 14,
+  fontWeight: '700',
+  color: colors.text,
+},
+enquiryWidgetSub: {
+  fontSize: 12,
+  color: colors.muted,
+  marginTop: 2,
+},
+enquiryWidgetRight: {
+  flexDirection: 'row',
+  alignItems: 'center',
+  gap: 6,
+},
+enquiryWidgetBadge: {
+  minWidth: 24,
+  height: 24,
+  borderRadius: 12,
+  backgroundColor: colors.danger,
+  alignItems: 'center',
+  justifyContent: 'center',
+  paddingHorizontal: 6,
+},
+enquiryWidgetBadgeText: {
+  color: '#FFFFFF',
+  fontSize: 11.5,
+  fontWeight: '800',
+},
+enquiryWidgetArrow: {
+  fontSize: 22,
+  color: colors.muted,
+  fontWeight: '700',
 },
 });

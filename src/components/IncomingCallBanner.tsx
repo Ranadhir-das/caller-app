@@ -9,11 +9,15 @@ import {
 } from 'react-native';
 import { router } from 'expo-router';
 import CallstateModule, { type CallStateEvent } from '../../modules/callstate/src/CallstateModule';
-import { hasCallLogPermission, scanRecentIncomingCalls } from '../../modules/recording-sync/src';
+import {
+  hasCallLogPermission,
+  scanAllRecentIncomingAndMissedCalls,
+} from '../../modules/recording-sync/src';
 import { useAppStyles, type AppColors } from '@/context/AppThemeContext';
 import { useAuth } from '@/context/AuthContext';
 import { isCallFlowScreenActive, useLeads } from '@/context/LeadContext';
 import { isCallerCapable } from '@/services/capabilities';
+import { syncDeviceEnquiryCalls } from '@/services/enquiryCalls';
 import { normalizeIndianPhone10 } from '@/services/incomingCallSync';
 import { scheduleIncomingCallSync } from '@/services/recordingSyncEngine';
 
@@ -21,6 +25,7 @@ type IncomingPrompt = {
   phone: string;
   leadId?: string;
   leadName?: string;
+  callType: 'RECEIVED' | 'MISSED';
   startedAtIso: string;
   endedAtIso: string;
   durationSeconds: number;
@@ -107,16 +112,18 @@ function AndroidIncomingCallBanner() {
                 let finalStartMs = approxStartMs;
                 let finalEndMs = endedMs;
                 let finalDuration = wasAnswered ? Math.max(1, Math.round((endedMs - approxStartMs) / 1000)) : 0;
+                let finalCallType: 'RECEIVED' | 'MISSED' = wasAnswered ? 'RECEIVED' : 'MISSED';
 
                 if (hasCallLogPermission()) {
                   try {
-                    const recent = await scanRecentIncomingCalls(endedMs - 180_000, 3);
+                    const recent = await scanAllRecentIncomingAndMissedCalls(endedMs - 180_000, 3);
                     const newest = recent[0];
                     if (newest && newest.phoneNumber && newest.endedAtMs >= approxStartMs - 15_000) {
                       finalPhone = newest.phoneNumber;
                       finalStartMs = newest.startedAtMs;
                       finalEndMs = newest.endedAtMs;
                       finalDuration = newest.durationSeconds;
+                      finalCallType = newest.callType;
                     }
                   } catch {
                     // ignore CallLog lookup failure
@@ -144,13 +151,22 @@ function AndroidIncomingCallBanner() {
                     phone: finalPhone,
                     leadId: matchedLead.id,
                     leadName: matchedLead.name,
+                    callType: finalCallType,
                     startedAtIso: new Date(finalStartMs).toISOString(),
                     endedAtIso: new Date(finalEndMs).toISOString(),
                     durationSeconds: finalDuration,
                   });
                 } else {
+                  // New incoming/missed enquiry — auto-sync into Enquiries list right away
+                  void syncDeviceEnquiryCalls({
+                    userId: user.id,
+                    token,
+                    lookbackDays: 2,
+                    uploadRecordings: true,
+                  }).catch(() => {});
                   setPrompt({
                     phone: finalPhone,
+                    callType: finalCallType,
                     startedAtIso: new Date(finalStartMs).toISOString(),
                     endedAtIso: new Date(finalEndMs).toISOString(),
                     durationSeconds: finalDuration,
@@ -185,16 +201,7 @@ function AndroidIncomingCallBanner() {
         params: { id: current.leadId },
       });
     } else {
-      router.push({
-        pathname: '/incoming-enquiry' as never,
-        params: {
-          phone_number: current.phone,
-          started_at: current.startedAtIso,
-          ended_at: current.endedAtIso,
-          duration_seconds: String(current.durationSeconds),
-          direction: 'INBOUND',
-        },
-      });
+      router.push('/(tabs)/enquiries' as never);
     }
   };
 
@@ -212,10 +219,16 @@ function AndroidIncomingCallBanner() {
       <View style={styles.overlay}>
         <View style={styles.card}>
           <View style={styles.iconCircle}>
-            <Text style={styles.phoneIcon}>{isKnownLead ? '↙️' : '📞'}</Text>
+            <Text style={styles.phoneIcon}>
+              {isKnownLead ? '↙️' : prompt.callType === 'MISSED' ? '📵' : '📥'}
+            </Text>
           </View>
           <Text style={styles.title}>
-            {isKnownLead ? 'Incoming Lead Callback' : 'Incoming Call Detected'}
+            {isKnownLead
+              ? 'Incoming Lead Callback'
+              : prompt.callType === 'MISSED'
+              ? 'Missed Enquiry Call'
+              : 'New Enquiry Call'}
           </Text>
           {isKnownLead ? (
             <Text style={styles.subtitle}>
@@ -225,19 +238,20 @@ function AndroidIncomingCallBanner() {
             </Text>
           ) : (
             <Text style={styles.subtitle}>
-              Incoming call from <Text style={styles.highlightNumber}>{prompt.phone}</Text>
-              {prompt.durationSeconds > 0 ? ` (${formatDurationLabel(prompt.durationSeconds)})` : ''} ended.
-              Register as an enquiry to log it and sync its recording?
+              {prompt.callType === 'MISSED' ? 'Missed call from ' : 'Incoming call from '}
+              <Text style={styles.highlightNumber}>{prompt.phone}</Text>
+              {prompt.durationSeconds > 0 ? ` (${formatDurationLabel(prompt.durationSeconds)})` : ''}.
+              {'\n'}Added to your Enquiry Calls to listen, call back, or save outcome.
             </Text>
           )}
 
           <View style={styles.buttonRow}>
             <Pressable style={styles.dismissButton} onPress={handleDismiss}>
-              <Text style={styles.dismissButtonText}>{isKnownLead ? 'Done' : 'Dismiss'}</Text>
+              <Text style={styles.dismissButtonText}>{isKnownLead ? 'Done' : 'Later'}</Text>
             </Pressable>
             <Pressable style={styles.registerButton} onPress={handlePrimary}>
               <Text style={styles.registerButtonText}>
-                {isKnownLead ? 'View Lead' : 'Register Enquiry'}
+                {isKnownLead ? 'View Lead' : 'Open Enquiries'}
               </Text>
             </Pressable>
           </View>

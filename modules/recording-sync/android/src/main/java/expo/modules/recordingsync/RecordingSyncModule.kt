@@ -6,7 +6,9 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.provider.CallLog
@@ -93,6 +95,35 @@ class RecordingSyncModule : Module() {
   @Volatile private var pendingAudioPromise: Promise? = null
   @Volatile private var consumedInitialAudioUri: String? = null
 
+  private val audioLock = Any()
+  private var mediaPlayer: MediaPlayer? = null
+  private var currentAudioSource: String? = null
+  private var audioPrepared: Boolean = false
+  private var audioCompleted: Boolean = false
+  private var audioError: String? = null
+
+  private fun releaseMediaPlayerLocked() {
+    try {
+      mediaPlayer?.let { player ->
+        try {
+          if (player.isPlaying) player.stop()
+        } catch (_: Exception) {}
+        try {
+          player.reset()
+        } catch (_: Exception) {}
+        try {
+          player.release()
+        } catch (_: Exception) {}
+      }
+    } finally {
+      mediaPlayer = null
+      currentAudioSource = null
+      audioPrepared = false
+      audioCompleted = false
+      audioError = null
+    }
+  }
+
   private fun ctx(): Context = appContext.reactContext ?: error("Vaani context is not ready.")
 
   private fun requiredAudioPermission(): String {
@@ -128,6 +159,9 @@ class RecordingSyncModule : Module() {
     }
 
     OnDestroy {
+      synchronized(audioLock) {
+        releaseMediaPlayerLocked()
+      }
       pendingFolderPromise?.reject("ERR_DESTROYED", "Module destroyed before folder selection finished.", null)
       pendingFolderPromise = null
       pendingAudioPromise?.reject("ERR_DESTROYED", "Module destroyed before audio selection finished.", null)
@@ -222,6 +256,250 @@ class RecordingSyncModule : Module() {
           Log.w(TAG, "CallLog incoming scan failed", err)
           promise.reject("ERR_CALLLOG_SCAN", err.localizedMessage ?: "Failed to read incoming call log.", err)
         }
+      }
+    }
+
+    /**
+     * Reads BOTH received incoming calls AND missed/rejected calls from Android CallLog.Calls
+     * so callers can track new non-CRM enquiries (received + missed) separately from existing leads.
+     */
+    AsyncFunction("scanAllRecentIncomingAndMissedCalls") { minDateMs: Double, maxResults: Int, promise: Promise ->
+      ioExecutor.execute {
+        try {
+          val context = ctx()
+          if (!hasCallLogReadPermission(context)) {
+            promise.resolve(emptyList<Map<String, Any?>>())
+            return@execute
+          }
+
+          val minTs = minDateMs.toLong().coerceAtLeast(0L)
+          val limit = maxResults.coerceIn(1, 150)
+          val projection = arrayOf(
+            CallLog.Calls._ID,
+            CallLog.Calls.NUMBER,
+            CallLog.Calls.CACHED_NAME,
+            CallLog.Calls.DATE,
+            CallLog.Calls.DURATION,
+            CallLog.Calls.TYPE
+          )
+          val selection =
+            "${CallLog.Calls.TYPE} IN (?, ?, ?) AND ${CallLog.Calls.DATE} >= ?"
+          val selectionArgs = arrayOf(
+            CallLog.Calls.INCOMING_TYPE.toString(),
+            CallLog.Calls.MISSED_TYPE.toString(),
+            CallLog.Calls.REJECTED_TYPE.toString(),
+            minTs.toString()
+          )
+
+          val results = ArrayList<Map<String, Any?>>()
+          context.contentResolver.query(
+            CallLog.Calls.CONTENT_URI,
+            projection,
+            selection,
+            selectionArgs,
+            "${CallLog.Calls.DATE} DESC"
+          )?.use { cursor ->
+            val idxId = cursor.getColumnIndex(CallLog.Calls._ID)
+            val idxNum = cursor.getColumnIndex(CallLog.Calls.NUMBER)
+            val idxName = cursor.getColumnIndex(CallLog.Calls.CACHED_NAME)
+            val idxDate = cursor.getColumnIndex(CallLog.Calls.DATE)
+            val idxDur = cursor.getColumnIndex(CallLog.Calls.DURATION)
+            val idxType = cursor.getColumnIndex(CallLog.Calls.TYPE)
+
+            while (cursor.moveToNext() && results.size < limit) {
+              val id = if (idxId >= 0) cursor.getLong(idxId) else 0L
+              val number = (if (idxNum >= 0) cursor.getString(idxNum) else null)?.trim() ?: ""
+              if (number.length < 7) continue
+              val cachedName = (if (idxName >= 0) cursor.getString(idxName) else null)?.trim() ?: ""
+              val startedMs = if (idxDate >= 0 && !cursor.isNull(idxDate)) cursor.getLong(idxDate) else 0L
+              val durationSec = if (idxDur >= 0 && !cursor.isNull(idxDur)) cursor.getLong(idxDur) else 0L
+              val rawType = if (idxType >= 0 && !cursor.isNull(idxType)) cursor.getInt(idxType) else CallLog.Calls.INCOMING_TYPE
+              if (startedMs <= 0L) continue
+
+              val isMissed = rawType == CallLog.Calls.MISSED_TYPE || rawType == CallLog.Calls.REJECTED_TYPE
+              val normalizedDuration = if (isMissed) 0L else durationSec.coerceAtLeast(0L)
+              val endedMs = startedMs + normalizedDuration * 1000L
+
+              results.add(
+                mapOf(
+                  "callLogId" to id.toString(),
+                  "phoneNumber" to number,
+                  "cachedName" to cachedName,
+                  "startedAtMs" to startedMs.toDouble(),
+                  "endedAtMs" to endedMs.toDouble(),
+                  "durationSeconds" to normalizedDuration.toInt(),
+                  "callType" to if (isMissed) "MISSED" else "RECEIVED",
+                  "rawType" to rawType
+                )
+              )
+            }
+          }
+
+          promise.resolve(results)
+        } catch (err: SecurityException) {
+          promise.resolve(emptyList<Map<String, Any?>>())
+        } catch (err: Exception) {
+          Log.w(TAG, "CallLog incoming+missed scan failed", err)
+          promise.reject("ERR_CALLLOG_SCAN", err.localizedMessage ?: "Failed to read call log.", err)
+        }
+      }
+    }
+
+    /**
+     * Built-in native Android MediaPlayer for listening to call recordings (both local content://
+     * / file:// recordings and authenticated CRM remote recording URLs) with zero extra dependencies.
+     */
+    AsyncFunction("playAudio") { source: String, authHeader: String?, promise: Promise ->
+      ioExecutor.execute {
+        try {
+          val context = ctx()
+          val cleanSource = source.trim()
+          if (cleanSource.isEmpty()) {
+            promise.reject("ERR_AUDIO_SOURCE", "Audio source is empty.", null)
+            return@execute
+          }
+
+          synchronized(audioLock) {
+            releaseMediaPlayerLocked()
+          }
+
+          val player = MediaPlayer()
+          player.setAudioAttributes(
+            AudioAttributes.Builder()
+              .setUsage(AudioAttributes.USAGE_MEDIA)
+              .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+              .build()
+          )
+
+          when {
+            cleanSource.startsWith("http://") || cleanSource.startsWith("https://") -> {
+              val headers = HashMap<String, String>()
+              if (!authHeader.isNullOrBlank()) {
+                headers["Authorization"] = authHeader
+              }
+              player.setDataSource(context, Uri.parse(cleanSource), headers)
+            }
+            cleanSource.startsWith("content://") -> {
+              player.setDataSource(context, Uri.parse(cleanSource))
+            }
+            cleanSource.startsWith("file://") -> {
+              val path = Uri.parse(cleanSource).path ?: cleanSource.removePrefix("file://")
+              player.setDataSource(path)
+            }
+            else -> {
+              player.setDataSource(cleanSource)
+            }
+          }
+
+          player.setOnCompletionListener {
+            synchronized(audioLock) {
+              if (mediaPlayer === it) {
+                audioCompleted = true
+              }
+            }
+          }
+          player.setOnErrorListener { mp, what, extra ->
+            synchronized(audioLock) {
+              if (mediaPlayer === mp) {
+                audioError = "Audio playback error ($what/$extra)"
+              }
+            }
+            true
+          }
+
+          player.prepare()
+          val durationMs = player.duration.coerceAtLeast(0)
+          player.start()
+
+          synchronized(audioLock) {
+            mediaPlayer = player
+            currentAudioSource = cleanSource
+            audioPrepared = true
+            audioCompleted = false
+            audioError = null
+          }
+
+          promise.resolve(
+            mapOf(
+              "active" to true,
+              "playing" to true,
+              "completed" to false,
+              "durationMs" to durationMs,
+              "positionMs" to 0,
+              "source" to cleanSource
+            )
+          )
+        } catch (err: Exception) {
+          Log.w(TAG, "Native audio playback failed", err)
+          synchronized(audioLock) {
+            releaseMediaPlayerLocked()
+          }
+          promise.reject("ERR_AUDIO_PLAY", err.localizedMessage ?: "Unable to play this recording.", err)
+        }
+      }
+    }
+
+    AsyncFunction("pauseAudio") { promise: Promise ->
+      ioExecutor.execute {
+        synchronized(audioLock) {
+          val player = mediaPlayer
+          if (player != null && audioPrepared) {
+            try {
+              if (player.isPlaying) player.pause()
+            } catch (_: Exception) {}
+          }
+          promise.resolve(getAudioStateSnapshotLocked())
+        }
+      }
+    }
+
+    AsyncFunction("resumeAudio") { promise: Promise ->
+      ioExecutor.execute {
+        synchronized(audioLock) {
+          val player = mediaPlayer
+          if (player != null && audioPrepared) {
+            try {
+              if (audioCompleted) {
+                player.seekTo(0)
+                audioCompleted = false
+              }
+              if (!player.isPlaying) player.start()
+            } catch (_: Exception) {}
+          }
+          promise.resolve(getAudioStateSnapshotLocked())
+        }
+      }
+    }
+
+    AsyncFunction("seekAudio") { positionMs: Int, promise: Promise ->
+      ioExecutor.execute {
+        synchronized(audioLock) {
+          val player = mediaPlayer
+          if (player != null && audioPrepared) {
+            try {
+              val dur = player.duration.coerceAtLeast(0)
+              val clamped = positionMs.coerceIn(0, dur)
+              player.seekTo(clamped)
+              if (clamped < dur) audioCompleted = false
+            } catch (_: Exception) {}
+          }
+          promise.resolve(getAudioStateSnapshotLocked())
+        }
+      }
+    }
+
+    AsyncFunction("stopAudio") { promise: Promise ->
+      ioExecutor.execute {
+        synchronized(audioLock) {
+          releaseMediaPlayerLocked()
+          promise.resolve(getAudioStateSnapshotLocked())
+        }
+      }
+    }
+
+    Function("getAudioPlaybackState") {
+      synchronized(audioLock) {
+        getAudioStateSnapshotLocked()
       }
     }
 
@@ -1048,6 +1326,35 @@ class RecordingSyncModule : Module() {
     } catch (_: Exception) {
       uri.lastPathSegment ?: "Selected Folder"
     }
+  }
+
+  private fun getAudioStateSnapshotLocked(): Map<String, Any?> {
+    val player = mediaPlayer
+    if (player == null || !audioPrepared) {
+      return mapOf(
+        "active" to false,
+        "playing" to false,
+        "completed" to false,
+        "durationMs" to 0,
+        "positionMs" to 0,
+        "source" to null,
+        "error" to audioError
+      )
+    }
+    val playing = try { player.isPlaying } catch (_: Exception) { false }
+    val dur = try { player.duration.coerceAtLeast(0) } catch (_: Exception) { 0 }
+    val pos = try {
+      if (audioCompleted) dur else player.currentPosition.coerceIn(0, dur)
+    } catch (_: Exception) { 0 }
+    return mapOf(
+      "active" to true,
+      "playing" to playing,
+      "completed" to audioCompleted,
+      "durationMs" to dur,
+      "positionMs" to pos,
+      "source" to currentAudioSource,
+      "error" to audioError
+    )
   }
 
   private fun isPackageInstalled(context: Context, packageName: String): Boolean {
