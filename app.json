@@ -2,7 +2,7 @@
   "expo": {
     "name": "Vaani",
     "slug": "vaani",
-    "version": "2.4.0",
+    "version": "2.5.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "vaani",
@@ -55,7 +55,7 @@
       }
     },
     "android": {
-      "versionCode": 37,
+      "versionCode": 38,
       "adaptiveIcon": {
         "backgroundColor": "#000000",
         "foregroundImage": "./assets/images/android-icon-foreground.png",

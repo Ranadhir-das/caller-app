@@ -519,3 +519,127 @@ test('syncIncomingCallsWithServer caches ignored personal calls and returns matc
   assert.equal(requests[1].body.calls.length, 1);
   assert.equal(requests[1].body.calls[0].phone_number, '9876501234');
 });
+
+test('OnePlus Android 15 avoids incompatible Play Store ODialer and offers working alternatives', () => {
+  const cfg = loadTs('src/services/recordingSyncConfig.ts', {
+    '@react-native-async-storage/async-storage': { getItem: async () => null, setItem: async () => {} },
+  });
+  const guide = cfg.buildBrandSetupGuide({
+    manufacturer: 'OnePlus',
+    brand: 'OnePlus',
+    model: 'CPH2585',
+    androidVersion: '15',
+    sdkInt: 35,
+    brandFamily: 'oplus',
+    isOnePlus: true,
+    oDialerLikelyIncompatible: true,
+    defaultDialerPackage: 'com.google.android.dialer',
+    hasOplusRecorder: false,
+    hasODialer: false,
+    hasSamsungDialer: false,
+    hasGoogleDialer: true,
+    hasMiuiRecorder: false,
+    hasVivoDialer: false,
+    hasAllFilesAccess: false,
+    suggestedRelativePaths: ['Music/Recordings/Call Recordings'],
+  });
+  assert.equal(guide.oDialerIncompatible, true);
+  assert.equal(guide.needsODialerInstall, false);
+  assert.equal(guide.suggestThirdPartyRecorders, true);
+  assert.equal(guide.suggestInAppFallback, true);
+});
+
+test('Poco MIUI/HyperOS guide prioritizes All Files Access + MIUI/sound_recorder/call_rec folder', () => {
+  const cfg = loadTs('src/services/recordingSyncConfig.ts', {
+    '@react-native-async-storage/async-storage': { getItem: async () => null, setItem: async () => {} },
+  });
+  const guide = cfg.buildBrandSetupGuide({
+    manufacturer: 'Xiaomi',
+    brand: 'POCO',
+    model: 'X6 Pro',
+    androidVersion: '15',
+    sdkInt: 35,
+    brandFamily: 'xiaomi',
+    isPoco: true,
+    defaultDialerPackage: 'com.android.contacts',
+    hasOplusRecorder: false,
+    hasODialer: false,
+    hasSamsungDialer: false,
+    hasGoogleDialer: false,
+    hasMiuiRecorder: true,
+    hasVivoDialer: false,
+    hasAllFilesAccess: false,
+    suggestedRelativePaths: ['MIUI/sound_recorder/call_rec'],
+  });
+  assert.equal(guide.needsAllFilesAccess, true);
+  assert.equal(guide.recommendFolderPicker, true);
+  assert.equal(guide.recommendedPath, 'MIUI/sound_recorder/call_rec');
+  assert.equal(guide.zeroExtraApp, true);
+});
+
+test('Poco delayed flush (+6 min) matches by 10-digit phone and Share -> Vaani auto-matches best call', () => {
+  const matcher = loadTs('src/services/recordingMatcher.ts');
+  const start = new Date('2026-12-07T06:00:00.000Z');
+  const end = new Date('2026-12-07T06:02:00.000Z');
+  const call = {
+    callId: 901,
+    phone: '+91 98765 43210',
+    leadName: 'Rohan Das',
+    startedAt: start.toISOString(),
+    endedAt: end.toISOString(),
+    durationSeconds: 120,
+  };
+  const delayedFile = {
+    uri: 'file:///storage/emulated/0/MIUI/sound_recorder/call_rec/Rohan(00919876543210)_20261207113000.mp3',
+    name: 'Rohan(00919876543210)_20261207113000.mp3',
+    size: 480000,
+    lastModified: end.getTime() + 6 * 60_000, // 6 minutes late flush!
+    mimeType: 'audio/mpeg',
+    durationMs: 118000,
+  };
+  const res = matcher.findBestRecordingForCall(call, [delayedFile], new Set());
+  assert.ok(res);
+  assert.equal(res.reason, 'phone_match');
+
+  const otherCall = {
+    callId: 902,
+    phone: '9111122222',
+    leadName: 'Someone Else',
+    startedAt: new Date(start.getTime() - 3600_000).toISOString(),
+    endedAt: new Date(end.getTime() - 3600_000).toISOString(),
+    durationSeconds: 30,
+  };
+  const sharedMatch = matcher.findBestCallForSharedAudio(
+    { name: 'Call_recording_9876543210_20261207.m4a', lastModified: end.getTime() + 5000 },
+    [otherCall, call]
+  );
+  assert.ok(sharedMatch);
+  assert.equal(sharedMatch.call.callId, 901);
+});
+
+test('Native manifest & Kotlin module wire All Files Access, direct Poco/MIUI scanner, and diagnostics', () => {
+  const projectRoot = path.resolve(__dirname, '..');
+  const manifest = fs.readFileSync(
+    path.join(projectRoot, 'modules/recording-sync/android/src/main/AndroidManifest.xml'),
+    'utf8'
+  );
+  assert.ok(manifest.includes('android.permission.MANAGE_EXTERNAL_STORAGE'));
+  assert.ok(manifest.includes('com.catalinagroup.callrecorder'));
+  assert.ok(manifest.includes('com.nll.cb'));
+
+  const kt = fs.readFileSync(
+    path.join(projectRoot, 'modules/recording-sync/android/src/main/java/expo/modules/recordingsync/RecordingSyncModule.kt'),
+    'utf8'
+  );
+  for (const sym of [
+    'Function("hasAllFilesAccess")',
+    'AsyncFunction("openAllFilesAccessSettings")',
+    'AsyncFunction("diagnoseRecordingStorage")',
+    'collectDirectStorageRecordings',
+    'MediaStore.Files.getContentUri("external")',
+    'MIUI/sound_recorder/call_rec',
+    'oDialerLikelyIncompatible',
+  ]) {
+    assert.ok(kt.includes(sym), `Missing in RecordingSyncModule.kt: ${sym}`);
+  }
+});

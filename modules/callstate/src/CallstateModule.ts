@@ -21,6 +21,7 @@ declare class CallstateModule extends NativeModule<{
   prepareRecording(): Promise<boolean>;
   startRecording(): Promise<string | null>;
   stopRecording(): Promise<string | null>;
+  setSpeakerphoneAssist?(enabled: boolean): void;
   isRecording(): boolean;
   /** Current/last successful recording path in this process; null after failure. */
   getRecordingPath(): string | null;

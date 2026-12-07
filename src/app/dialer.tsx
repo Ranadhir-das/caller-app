@@ -1,4 +1,5 @@
 import { AUTO_CALL_RECORDING_ENABLED } from '@/services/recordingPolicy';
+import { getRecordingSyncSnapshot } from '@/services/recordingSyncEngine';
 import { acknowledgeCallStarted } from '@/services/callLifecycle';
 import { useAppStyles, type AppColors } from '@/context/AppThemeContext';
 import { useDialerSession } from '@/context/DialerSessionContext';
@@ -260,7 +261,7 @@ function ActiveDialer() {
     navigatingRef.current = true;
     callAttemptStateRef.current = 'DISCONNECTED';
     let recordingPath: string | undefined;
-    if (AUTO_CALL_RECORDING_ENABLED && recordingArmedRef.current) {
+    if (recordingArmedRef.current) {
       try {
         // Use the existing idempotent stop method and wait for the file to close.
         recordingPath = (await CallstateModule.stopRecording()) || undefined;
@@ -899,19 +900,23 @@ function ActiveDialer() {
       return;
     }
 
-    // Temporarily paused; preserve the native implementation for later re-enabling.
-    if (AUTO_CALL_RECORDING_ENABLED) try {
+    // Runs ONLY when globally enabled OR explicitly opted-in via Recording Settings -> Built-In Fallback Recorder
+    // (for devices like OnePlus Android 15 where neither OEM dialer nor ODialer saves accessible files).
+    const syncCfg = getRecordingSyncSnapshot().config;
+    const useFallbackRecorder = AUTO_CALL_RECORDING_ENABLED || Boolean(syncCfg.inAppFallbackRecorderEnabled);
+    if (useFallbackRecorder) try {
       const audioPermission = await PermissionsAndroid.request(
         PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
         {
-          title: 'Local call recording test',
-          message: 'Allow microphone access to test local call recording on this device. Both sides may not be captured.',
+          title: 'Built-In Call Recording (Fallback)',
+          message: 'Allow microphone access so Vaani can record calls directly on this device.',
           buttonPositive: 'Continue',
           buttonNegative: 'Cancel',
         }
       );
       console.log('CALL_RECORDING: microphone permission:', audioPermission);
       if (mountedRef.current && audioPermission === PermissionsAndroid.RESULTS.GRANTED) {
+        CallstateModule.setSpeakerphoneAssist?.(Boolean(syncCfg.inAppFallbackSpeakerphone));
         const ready = await CallstateModule.prepareRecording();
         recordingArmedRef.current = ready;
         console.log('CALL_RECORDING: foreground service ready:', ready);

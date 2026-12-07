@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import { fetch } from 'expo/fetch';
 import {
+  hasAllFilesAccess,
   hasAudioReadPermission,
   hasCallLogPermission,
   scanAllRecentIncomingAndMissedCalls,
@@ -405,9 +406,9 @@ async function scanAvailableDeviceRecordings(userId: number, minModifiedMs: numb
   const files: ScannedRecordingFile[] = [];
   const seenUris = new Set<string>();
 
-  if (hasAudioReadPermission()) {
+  if (hasAllFilesAccess() || hasAudioReadPermission()) {
     try {
-      const mediaFiles = await scanMediaStoreCallRecordings(minModifiedMs, 120);
+      const mediaFiles = await scanMediaStoreCallRecordings(minModifiedMs, 160);
       for (const f of mediaFiles) {
         if (!seenUris.has(f.uri)) {
           seenUris.add(f.uri);

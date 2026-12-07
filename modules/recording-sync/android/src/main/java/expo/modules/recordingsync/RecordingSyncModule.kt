@@ -11,6 +11,7 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.CallLog
 import android.provider.DocumentsContract
 import android.provider.MediaStore
@@ -24,6 +25,7 @@ import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.Locale
@@ -46,23 +48,66 @@ class RecordingSyncModule : Module() {
       "callrecords", "phonerecord", "recordings", "sound_recorder"
     )
     // Strong call-recording path indicators across Samsung, Oppo, Realme, OnePlus,
-    // Xiaomi, Redmi, Poco, Vivo, iQOO, Tecno, Infinix, Asus, Huawei, Motorola, Cube ACR, etc.
+    // Xiaomi, Redmi, Poco (MIUI / HyperOS), Vivo, iQOO, Tecno, Infinix, Asus, Huawei, Motorola,
+    // Cube ACR, ACR Phone, Truecaller, etc.
     private val CALL_PATH_MARKERS = listOf(
       "call recording",
+      "call_recording",
       "call_rec",
       "callrecord",
       "call rec",
       "phonerecord",
+      "miui/sound_recorder",
       "recordings/call",
+      "recordings/soundrecorder",
       "record/call",
       "sound_recorder/call",
+      "soundrecorder/call",
       "sounds/call",
       "/call/",
       "cubecallrecorder",
       "acrrecordings",
+      "acrcalls",
+      "acrphone",
+      "truecaller",
+      "callbox",
       "voicecall",
       "callaudio",
       "mycall"
+    )
+    // Direct filesystem relative folders scanned when All Files Access (MANAGE_EXTERNAL_STORAGE) is granted
+    // — completely immune to .nomedia files on Poco / Xiaomi / Redmi MIUI & HyperOS!
+    private val DIRECT_STORAGE_CANDIDATE_FOLDERS = listOf(
+      "MIUI/sound_recorder/call_rec",
+      "MIUI/sound_recorder",
+      "Recordings/Call",
+      "Recordings/Call Recordings",
+      "Recordings/CallRecord",
+      "Recordings/Call_Recordings",
+      "Recordings/SoundRecorder",
+      "Recordings/Voice Recorder",
+      "Recordings/ACRPhone",
+      "Recordings/CubeCallRecorder/All",
+      "Recordings/CubeCallRecorder",
+      "Music/Recordings/Call Recordings",
+      "Music/Recordings",
+      "Music/CallRecordings",
+      "Music/Truecaller",
+      "Record/Call",
+      "Record/PhoneRecord",
+      "Sounds/CallRecord",
+      "SoundRecorder",
+      "CallRecordings",
+      "CallRecord",
+      "Call",
+      "PhoneRecord",
+      "CubeCallRecorder/All",
+      "CubeCallRecorder",
+      "ACRCalls",
+      "Truecaller/CallRecordings",
+      "AudioRecorder/my_sounds",
+      "Android/data/com.android.soundrecorder/files/call_rec",
+      "Android/data/com.miui.soundrecorder/files/call_rec"
     )
     // Folders that must NEVER be treated as call recordings (songs, downloads, chat audio, system tones)
     private val EXCLUDED_PATH_MARKERS = listOf(
@@ -142,6 +187,14 @@ class RecordingSyncModule : Module() {
     return ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED
   }
 
+  private fun hasAllFilesStorageAccess(context: Context): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      Environment.isExternalStorageManager()
+    } else {
+      hasAudioPermission(context)
+    }
+  }
+
   override fun definition() = ModuleDefinition {
     Name("RecordingSync")
 
@@ -177,6 +230,32 @@ class RecordingSyncModule : Module() {
       val context = appContext.reactContext ?: return@Function false
       hasCallLogReadPermission(context)
     }
+
+    Function("hasAllFilesAccess") {
+      val context = appContext.reactContext ?: return@Function false
+      hasAllFilesStorageAccess(context)
+    }
+
+    AsyncFunction("openAllFilesAccessSettings") {
+      val activity = appContext.currentActivity ?: error("Open Vaani first.")
+      val pkgUri = Uri.parse("package:${activity.packageName}")
+      val intents = ArrayList<Intent>().apply {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+          add(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkgUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+          add(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      }
+      for (intent in intents) {
+        try {
+          activity.startActivity(intent)
+          return@AsyncFunction true
+        } catch (_: Exception) {
+          // Try next settings intent
+        }
+      }
+      false
+    }.runOnQueue(Queues.MAIN)
 
     Function("getRequiredAudioPermissionName") {
       requiredAudioPermission()
@@ -504,100 +583,160 @@ class RecordingSyncModule : Module() {
     }
 
     /**
-     * Zero-folder-selection automatic MediaStore scanner across ALL Android OEM brands.
-     * Queries Android's indexed MediaStore.Audio.Media in < 5ms on a background IO thread
-     * and filters strictly to call-recording directories (never songs/WhatsApp/downloads).
+     * Multi-layer automatic call-recording scanner across ALL Android OEM brands:
+     * 1. Direct filesystem scan when All Files Access (MANAGE_EXTERNAL_STORAGE) is granted
+     *    — bypasses .nomedia files on Poco / Xiaomi / Redmi MIUI & HyperOS!
+     * 2. MediaStore.Audio.Media query (standard Android 10-15 audio index)
+     * 3. MediaStore.Files query (catches .amr/.mp3/.awb recordings in .nomedia or generic-MIME folders)
      */
     AsyncFunction("scanMediaStoreCallRecordings") { minModifiedMs: Double, maxResults: Int, promise: Promise ->
       ioExecutor.execute {
         try {
           val context = ctx()
-          if (!hasAudioPermission(context)) {
+          val allFiles = hasAllFilesStorageAccess(context)
+          val audioPerm = hasAudioPermission(context)
+          if (!allFiles && !audioPerm) {
             promise.resolve(emptyList<Map<String, Any?>>())
             return@execute
           }
 
-          val minSec = (minModifiedMs.toLong().coerceAtLeast(0L)) / 1000L
-          val limit = maxResults.coerceIn(1, 150)
+          val minMs = minModifiedMs.toLong().coerceAtLeast(0L)
+          val minSec = minMs / 1000L
+          val limit = maxResults.coerceIn(1, 200)
+          val merged = ArrayList<MutableMap<String, Any?>>()
+          val seenKeys = HashSet<String>()
 
-          val projection = ArrayList<String>().apply {
-            add(MediaStore.Audio.Media._ID)
-            add(MediaStore.Audio.Media.DISPLAY_NAME)
-            add(MediaStore.Audio.Media.SIZE)
-            add(MediaStore.Audio.Media.DATE_MODIFIED)
-            add(MediaStore.Audio.Media.DURATION)
-            add(MediaStore.Audio.Media.MIME_TYPE)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-              add(MediaStore.Audio.Media.RELATIVE_PATH)
-            } else {
-              @Suppress("DEPRECATION")
-              add(MediaStore.Audio.Media.DATA)
+          fun addCandidate(row: MutableMap<String, Any?>) {
+            val name = (row["name"] as? String)?.lowercase(Locale.US) ?: return
+            val size = (row["size"] as? Double)?.toLong() ?: 0L
+            val modBucket = ((row["lastModified"] as? Double)?.toLong() ?: 0L) / 2000L
+            val key = "$name|$size|$modBucket"
+            if (seenKeys.add(key)) {
+              merged.add(row)
             }
-          }.toTypedArray()
-
-          val selection = StringBuilder("${MediaStore.Audio.Media.SIZE} >= ? AND ${MediaStore.Audio.Media.SIZE} <= ?")
-          val selectionArgs = ArrayList<String>().apply {
-            add(MIN_FILE_BYTES.toString())
-            add(MAX_FILE_BYTES.toString())
-          }
-          if (minSec > 0L) {
-            selection.append(" AND ${MediaStore.Audio.Media.DATE_MODIFIED} >= ?")
-            selectionArgs.add(minSec.toString())
           }
 
-          val results = ArrayList<Map<String, Any?>>()
-          context.contentResolver.query(
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-            projection,
-            selection.toString(),
-            selectionArgs.toTypedArray(),
-            "${MediaStore.Audio.Media.DATE_MODIFIED} DESC"
-          )?.use { cursor ->
-            val idxId = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
-            val idxName = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
-            val idxSize = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
-            val idxMod = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
-            val idxDur = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
-            val idxMime = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
-            val idxPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-              cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
-            } else {
-              @Suppress("DEPRECATION")
-              cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+          // Layer 1: Direct filesystem walk when All Files Access is granted (beats .nomedia on Poco/Xiaomi!)
+          if (allFiles) {
+            for (item in collectDirectStorageRecordings(minMs, limit)) {
+              addCandidate(item)
             }
+          }
 
-            while (cursor.moveToNext() && results.size < limit) {
-              val id = if (idxId >= 0) cursor.getLong(idxId) else continue
-              val name = (if (idxName >= 0) cursor.getString(idxName) else null) ?: continue
-              val size = if (idxSize >= 0 && !cursor.isNull(idxSize)) cursor.getLong(idxSize) else 0L
-              val modSec = if (idxMod >= 0 && !cursor.isNull(idxMod)) cursor.getLong(idxMod) else 0L
-              val durMs = if (idxDur >= 0 && !cursor.isNull(idxDur)) cursor.getLong(idxDur) else -1L
-              val mime = (if (idxMime >= 0) cursor.getString(idxMime) else null) ?: ""
-              val rawPath = (if (idxPath >= 0) cursor.getString(idxPath) else null) ?: ""
+          // Layer 2 & 3: MediaStore.Audio.Media + MediaStore.Files
+          if (audioPerm || allFiles) {
+            for (item in queryMediaStoreAudioOrFiles(context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, minSec, limit, isFilesTable = false)) {
+              addCandidate(item)
+            }
+            for (item in queryMediaStoreAudioOrFiles(context, MediaStore.Files.getContentUri("external"), minSec, limit, isFilesTable = true)) {
+              addCandidate(item)
+            }
+          }
 
-              val ext = extractSafeExtension(name, mime) ?: continue
-              if (!isLikelyCallRecordingPath(rawPath, name)) continue
+          merged.sortByDescending { (it["lastModified"] as? Double) ?: 0.0 }
+          val trimmed = if (merged.size > limit) merged.subList(0, limit) else merged
 
-              val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
-              val cleanFolder = normalizeFolderDisplay(rawPath)
-              results.add(
+          // Probe duration for top file:// candidates lacking durationMs
+          var probed = 0
+          for (item in trimmed) {
+            if (probed >= 20) break
+            if (item["durationMs"] != null) continue
+            val uriStr = item["uri"] as? String ?: continue
+            val dur = if (uriStr.startsWith("file://")) {
+              extractDurationMsFromFile(Uri.parse(uriStr).path ?: uriStr.removePrefix("file://"))
+            } else {
+              extractDurationMs(context, Uri.parse(uriStr))
+            }
+            if (dur != null && dur >= 0L) {
+              item["durationMs"] = dur.toDouble()
+            }
+            probed++
+          }
+
+          promise.resolve(trimmed)
+        } catch (err: Exception) {
+          Log.w(TAG, "Recording scan failed", err)
+          promise.reject("ERR_MEDIASTORE_SCAN", err.localizedMessage ?: "Failed to scan device call recordings.", err)
+        }
+      }
+    }
+
+    /**
+     * Diagnostic inspection across direct OEM folders + MediaStore so callers/admins can see
+     * immediately why a Poco/Xiaomi/OnePlus device found or missed recordings (e.g. .nomedia or permission).
+     */
+    AsyncFunction("diagnoseRecordingStorage") { promise: Promise ->
+      ioExecutor.execute {
+        try {
+          val context = ctx()
+          val allFiles = hasAllFilesStorageAccess(context)
+          val audioPerm = hasAudioPermission(context)
+          val callLogPerm = hasCallLogReadPermission(context)
+          val minMs = System.currentTimeMillis() - 14L * 24L * 3600L * 1000L
+          val minSec = minMs / 1000L
+
+          val root = Environment.getExternalStorageDirectory()
+          val folderSummaries = ArrayList<Map<String, Any?>>()
+          var directTotal = 0
+
+          if (root != null) {
+            for (rel in DIRECT_STORAGE_CANDIDATE_FOLDERS) {
+              val dir = File(root, rel)
+              val exists = dir.exists() && dir.isDirectory
+              if (!exists) continue
+              val hasNomedia = File(dir, ".nomedia").exists() ||
+                (dir.parentFile?.let { File(it, ".nomedia").exists() } == true)
+              val children = try { dir.listFiles() } catch (_: Exception) { null }
+              val readable = children != null
+              var audioCount = 0
+              var latestName: String? = null
+              var latestMod = 0L
+              if (children != null) {
+                for (f in children) {
+                  if (!f.isFile) continue
+                  if (f.length() < MIN_FILE_BYTES || f.length() > MAX_FILE_BYTES) continue
+                  if (extractSafeExtension(f.name, "") == null) continue
+                  audioCount++
+                  directTotal++
+                  if (f.lastModified() > latestMod) {
+                    latestMod = f.lastModified()
+                    latestName = f.name
+                  }
+                }
+              }
+              folderSummaries.add(
                 mapOf(
-                  "uri" to contentUri.toString(),
-                  "name" to name,
-                  "size" to size.toDouble(),
-                  "lastModified" to (modSec * 1000L).toDouble(),
-                  "mimeType" to inferMimeType(ext, mime),
-                  "folderName" to cleanFolder,
-                  "durationMs" to (if (durMs >= 0L) durMs.toDouble() else null)
+                  "path" to rel,
+                  "exists" to true,
+                  "readable" to readable,
+                  "hasNomedia" to hasNomedia,
+                  "audioCount" to audioCount,
+                  "latestFile" to latestName
                 )
               )
             }
           }
 
-          promise.resolve(results)
+          val msAudioCount = if (audioPerm || allFiles) {
+            queryMediaStoreAudioOrFiles(context, MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, minSec, 50, isFilesTable = false).size
+          } else 0
+          val msFilesCount = if (audioPerm || allFiles) {
+            queryMediaStoreAudioOrFiles(context, MediaStore.Files.getContentUri("external"), minSec, 50, isFilesTable = true).size
+          } else 0
+
+          promise.resolve(
+            mapOf(
+              "hasAllFilesAccess" to allFiles,
+              "hasAudioPermission" to audioPerm,
+              "hasCallLogPermission" to callLogPerm,
+              "mediaStoreAudioCount" to msAudioCount,
+              "mediaStoreFilesCount" to msFilesCount,
+              "directStorageCount" to directTotal,
+              "folderSummaries" to folderSummaries
+            )
+          )
         } catch (err: Exception) {
-          Log.w(TAG, "MediaStore recording scan failed", err)
-          promise.reject("ERR_MEDIASTORE_SCAN", err.localizedMessage ?: "Failed to scan device call recordings.", err)
+          promise.reject("ERR_DIAGNOSE", err.localizedMessage ?: "Storage diagnostic failed.", err)
         }
       }
     }
@@ -817,8 +956,17 @@ class RecordingSyncModule : Module() {
 
           val digest = MessageDigest.getInstance("SHA-256")
           var totalBytes = 0L
-          val input = context.contentResolver.openInputStream(uri)
-            ?: error("Unable to read selected recording file.")
+          val input = if (uri.scheme == "file" || contentUriStr.startsWith("/")) {
+            val filePath = if (uri.scheme == "file") (uri.path ?: contentUriStr.removePrefix("file://")) else contentUriStr
+            val srcFile = File(filePath)
+            if (!srcFile.exists() || !srcFile.canRead()) {
+              error("Unable to read recording file from storage.")
+            }
+            FileInputStream(srcFile)
+          } else {
+            context.contentResolver.openInputStream(uri)
+              ?: error("Unable to read selected recording file.")
+          }
           input.use { stream ->
             FileOutputStream(outFile).use { fos ->
               val buffer = ByteArray(32 * 1024)
@@ -879,11 +1027,19 @@ class RecordingSyncModule : Module() {
 
           val hasOplusRecorder = isPackageInstalled(context, "com.oplus.callrecorder")
           val hasODialer = isPackageInstalled(context, "com.oplus.dialer")
+          val hasOnePlusDialer = isPackageInstalled(context, "com.oneplus.dialer")
           val hasSamsungDialer = isPackageInstalled(context, "com.samsung.android.dialer")
           val hasGoogleDialer = isPackageInstalled(context, "com.google.android.dialer")
           val hasMiuiRecorder = isPackageInstalled(context, "com.miui.soundrecorder") ||
             isPackageInstalled(context, "com.android.soundrecorder")
           val hasVivoDialer = isPackageInstalled(context, "com.vivo.dialer")
+          val hasCubeAcr = isPackageInstalled(context, "com.catalinagroup.callrecorder")
+          val hasAcrPhone = isPackageInstalled(context, "com.nll.cb")
+          val hasTruecaller = isPackageInstalled(context, "com.truecaller")
+
+          val isOnePlus = brandLower.contains("oneplus")
+          val isPoco = brandLower.contains("poco")
+          val oDialerLikelyIncompatible = isOnePlus && Build.VERSION.SDK_INT >= 35 && !hasODialer
 
           val brandFamily = when {
             brandLower.contains("samsung") -> "samsung"
@@ -895,10 +1051,10 @@ class RecordingSyncModule : Module() {
 
           val suggestedPaths = when (brandFamily) {
             "samsung" -> listOf("Recordings/Call", "Call", "Recordings")
-            "oplus" -> listOf("Music/Recordings/Call Recordings", "Recordings/Call Recordings", "Music/Recordings")
-            "xiaomi" -> listOf("MIUI/sound_recorder/call_rec", "Recordings/Call", "Recordings")
+            "oplus" -> listOf("Music/Recordings/Call Recordings", "Recordings/Call Recordings", "Recordings/Call", "Music/Recordings")
+            "xiaomi" -> listOf("MIUI/sound_recorder/call_rec", "Recordings/Call", "Recordings/SoundRecorder", "Recordings")
             "vivo" -> listOf("Record/Call", "Recordings/Call", "Recordings")
-            else -> listOf("Recordings/Call", "Music/Recordings/Call Recordings", "Recordings")
+            else -> listOf("Recordings/Call", "Music/Recordings/Call Recordings", "CubeCallRecorder/All", "Recordings")
           }
 
           promise.resolve(
@@ -909,14 +1065,22 @@ class RecordingSyncModule : Module() {
               "androidVersion" to (Build.VERSION.RELEASE ?: ""),
               "sdkInt" to Build.VERSION.SDK_INT,
               "brandFamily" to brandFamily,
+              "isOnePlus" to isOnePlus,
+              "isPoco" to isPoco,
+              "oDialerLikelyIncompatible" to oDialerLikelyIncompatible,
               "defaultDialerPackage" to defaultDialer,
               "hasOplusRecorder" to hasOplusRecorder,
               "hasODialer" to hasODialer,
+              "hasOnePlusDialer" to hasOnePlusDialer,
               "hasSamsungDialer" to hasSamsungDialer,
               "hasGoogleDialer" to hasGoogleDialer,
               "hasMiuiRecorder" to hasMiuiRecorder,
               "hasVivoDialer" to hasVivoDialer,
+              "hasCubeAcr" to hasCubeAcr,
+              "hasAcrPhone" to hasAcrPhone,
+              "hasTruecaller" to hasTruecaller,
               "hasAudioPermission" to hasAudioPermission(context),
+              "hasAllFilesAccess" to hasAllFilesStorageAccess(context),
               "suggestedRelativePaths" to suggestedPaths
             )
           )
@@ -1002,6 +1166,163 @@ class RecordingSyncModule : Module() {
     }.runOnQueue(Queues.MAIN)
   }
 
+  private fun collectDirectStorageRecordings(minModifiedMs: Long, limit: Int): List<MutableMap<String, Any?>> {
+    val root = Environment.getExternalStorageDirectory() ?: return emptyList()
+    val out = ArrayList<MutableMap<String, Any?>>()
+    val visitedDirs = HashSet<String>()
+
+    fun scanDir(dir: File, displayPath: String, allowSubdirs: Boolean) {
+      val canonical = try { dir.canonicalPath } catch (_: Exception) { dir.absolutePath }
+      if (!visitedDirs.add(canonical)) return
+      if (!dir.exists() || !dir.isDirectory) return
+      val children = try { dir.listFiles() } catch (_: Exception) { null } ?: return
+      for (child in children) {
+        if (child.isDirectory) {
+          if (allowSubdirs && !child.name.startsWith(".")) {
+            val childLower = child.name.lowercase(Locale.US)
+            if (PRIORITY_SUBFOLDERS.contains(childLower) || childLower.contains("call") || childLower.contains("rec")) {
+              scanDir(child, "$displayPath/${child.name}", allowSubdirs = false)
+            }
+          }
+          continue
+        }
+        val size = child.length()
+        if (size < MIN_FILE_BYTES || size > MAX_FILE_BYTES) continue
+        val modMs = child.lastModified()
+        if (minModifiedMs > 0L && modMs > 0L && modMs < minModifiedMs) continue
+        val ext = extractSafeExtension(child.name, "") ?: continue
+        // Skip obvious non-call voice memos in generic top-level Recordings folders
+        val nameLower = child.name.lowercase(Locale.US)
+        if ((displayPath.equals("Recordings", ignoreCase = true) || displayPath.equals("Music/Recordings", ignoreCase = true) || displayPath.equals("MIUI/sound_recorder", ignoreCase = true)) &&
+          (nameLower.contains("standard recording") || nameLower.contains("meeting") || nameLower.contains("interview"))) {
+          continue
+        }
+        out.add(
+          mutableMapOf(
+            "uri" to Uri.fromFile(child).toString(),
+            "name" to child.name,
+            "size" to size.toDouble(),
+            "lastModified" to modMs.toDouble(),
+            "mimeType" to inferMimeType(ext, ""),
+            "folderName" to displayPath,
+            "durationMs" to null
+          )
+        )
+      }
+    }
+
+    for (rel in DIRECT_STORAGE_CANDIDATE_FOLDERS) {
+      val dir = File(root, rel)
+      if (dir.exists() && dir.isDirectory) {
+        scanDir(dir, rel, allowSubdirs = rel == "MIUI/sound_recorder" || rel == "Recordings" || rel == "Music/Recordings")
+      }
+    }
+    // Also shallow-scan top-level Recordings/ for any custom OEM subfolder names
+    val topRec = File(root, "Recordings")
+    if (topRec.exists() && topRec.isDirectory) {
+      scanDir(topRec, "Recordings", allowSubdirs = true)
+    }
+
+    out.sortByDescending { (it["lastModified"] as? Double) ?: 0.0 }
+    return if (out.size > limit) out.subList(0, limit) else out
+  }
+
+  private fun queryMediaStoreAudioOrFiles(
+    context: Context,
+    tableUri: Uri,
+    minSec: Long,
+    limit: Int,
+    isFilesTable: Boolean
+  ): List<MutableMap<String, Any?>> {
+    val results = ArrayList<MutableMap<String, Any?>>()
+    val projection = ArrayList<String>().apply {
+      add(MediaStore.MediaColumns._ID)
+      add(MediaStore.MediaColumns.DISPLAY_NAME)
+      add(MediaStore.MediaColumns.SIZE)
+      add(MediaStore.MediaColumns.DATE_MODIFIED)
+      add(MediaStore.MediaColumns.MIME_TYPE)
+      if (!isFilesTable) {
+        add(MediaStore.Audio.Media.DURATION)
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        add(MediaStore.MediaColumns.RELATIVE_PATH)
+      } else {
+        @Suppress("DEPRECATION")
+        add(MediaStore.MediaColumns.DATA)
+      }
+    }.toTypedArray()
+
+    val selection = StringBuilder("${MediaStore.MediaColumns.SIZE} >= ? AND ${MediaStore.MediaColumns.SIZE} <= ?")
+    val selectionArgs = ArrayList<String>().apply {
+      add(MIN_FILE_BYTES.toString())
+      add(MAX_FILE_BYTES.toString())
+    }
+    if (minSec > 0L) {
+      selection.append(" AND ${MediaStore.MediaColumns.DATE_MODIFIED} >= ?")
+      selectionArgs.add(minSec.toString())
+    }
+    if (isFilesTable) {
+      selection.append(
+        " AND (${MediaStore.Files.FileColumns.MEDIA_TYPE} = ? OR ${MediaStore.Files.FileColumns.MEDIA_TYPE} = ?)"
+      )
+      selectionArgs.add(MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO.toString())
+      selectionArgs.add(MediaStore.Files.FileColumns.MEDIA_TYPE_NONE.toString())
+    }
+
+    try {
+      context.contentResolver.query(
+        tableUri,
+        projection,
+        selection.toString(),
+        selectionArgs.toTypedArray(),
+        "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+      )?.use { cursor ->
+        val idxId = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+        val idxName = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+        val idxSize = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+        val idxMod = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+        val idxDur = if (!isFilesTable) cursor.getColumnIndex(MediaStore.Audio.Media.DURATION) else -1
+        val idxMime = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+        val idxPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+          cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+        } else {
+          @Suppress("DEPRECATION")
+          cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+        }
+
+        while (cursor.moveToNext() && results.size < limit) {
+          val id = if (idxId >= 0) cursor.getLong(idxId) else continue
+          val name = (if (idxName >= 0) cursor.getString(idxName) else null) ?: continue
+          val size = if (idxSize >= 0 && !cursor.isNull(idxSize)) cursor.getLong(idxSize) else 0L
+          val modSec = if (idxMod >= 0 && !cursor.isNull(idxMod)) cursor.getLong(idxMod) else 0L
+          val durMs = if (idxDur >= 0 && !cursor.isNull(idxDur)) cursor.getLong(idxDur) else -1L
+          val mime = (if (idxMime >= 0) cursor.getString(idxMime) else null) ?: ""
+          val rawPath = (if (idxPath >= 0) cursor.getString(idxPath) else null) ?: ""
+
+          val ext = extractSafeExtension(name, mime) ?: continue
+          if (!isLikelyCallRecordingPath(rawPath, name)) continue
+
+          val contentUri = ContentUris.withAppendedId(tableUri, id)
+          val cleanFolder = normalizeFolderDisplay(rawPath)
+          results.add(
+            mutableMapOf(
+              "uri" to contentUri.toString(),
+              "name" to name,
+              "size" to size.toDouble(),
+              "lastModified" to (modSec * 1000L).toDouble(),
+              "mimeType" to inferMimeType(ext, mime),
+              "folderName" to cleanFolder,
+              "durationMs" to (if (durMs >= 0L) durMs.toDouble() else null)
+            )
+          )
+        }
+      }
+    } catch (err: Exception) {
+      Log.w(TAG, "MediaStore query warning (isFiles=$isFilesTable)", err)
+    }
+    return results
+  }
+
   private fun isLikelyCallRecordingPath(rawPath: String, filename: String): Boolean {
     val pathLower = rawPath.replace('\\', '/').lowercase(Locale.US)
     val nameLower = filename.lowercase(Locale.US)
@@ -1020,7 +1341,8 @@ class RecordingSyncModule : Module() {
     val inRecordingsFolder = paddedPath.contains("/recordings/") ||
       paddedPath.contains("/soundrecorder/") ||
       paddedPath.contains("/sound_recorder/") ||
-      paddedPath.contains("/record/")
+      paddedPath.contains("/record/") ||
+      paddedPath.contains("/miui/")
     if (inRecordingsFolder) {
       if (nameLower.startsWith("call") || nameLower.contains("call_rec") || nameLower.contains("call recording")) {
         return true
@@ -1029,8 +1351,9 @@ class RecordingSyncModule : Module() {
       if (nameLower.contains("standard recording") || nameLower.contains("interview") || nameLower.contains("meeting")) {
         return false
       }
-      // Phone digits or OEM call timestamp suffix (e.g. "Name-2611251229.mp3")
-      if (Regex("[0-9]{8,}").containsMatchIn(nameLower)) {
+      // Count total digits (handles formatted numbers like "+91 98765 43210_2026-12-07.mp3"!)
+      val totalDigits = nameLower.count { it.isDigit() }
+      if (totalDigits >= 8) {
         return true
       }
     }
@@ -1208,6 +1531,17 @@ class RecordingSyncModule : Module() {
   )
 
   private fun querySingleDocumentMeta(context: Context, uri: Uri): DocumentMeta {
+    if (uri.scheme == "file" || uri.scheme == null) {
+      val path = uri.path ?: uri.toString().removePrefix("file://")
+      val f = File(path)
+      val ext = extractSafeExtension(f.name, "") ?: "m4a"
+      return DocumentMeta(
+        name = f.name.ifBlank { "recording.$ext" },
+        size = if (f.exists()) f.length() else 0L,
+        lastModified = if (f.exists()) f.lastModified() else 0L,
+        mimeType = inferMimeType(ext, "")
+      )
+    }
     var name = uri.lastPathSegment?.substringAfterLast('/') ?: "recording.m4a"
     var size = 0L
     var lastModified = 0L

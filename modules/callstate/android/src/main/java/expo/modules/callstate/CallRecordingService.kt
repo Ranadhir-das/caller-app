@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
@@ -82,6 +83,11 @@ class CallRecordingService : Service() {
     @Volatile private var recording = false
     @Volatile private var path: String? = null
     @Volatile private var warning: String? = null
+    @Volatile private var speakerphoneAssist = false
+
+    fun setSpeakerphoneAssist(enabled: Boolean) {
+      speakerphoneAssist = enabled
+    }
 
     // Called on the main queue while the caller activity is still visible.
     fun prepare(context: Context, callback: (Boolean) -> Unit) {
@@ -160,13 +166,13 @@ class CallRecordingService : Service() {
       val manager = getSystemService(NotificationManager::class.java)
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         manager.createNotificationChannel(NotificationChannel(CHANNEL,
-          "Local call recording test", NotificationManager.IMPORTANCE_LOW))
+          "Vaani call recording", NotificationManager.IMPORTANCE_LOW))
       }
       val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
         Notification.Builder(this, CHANNEL) else Notification.Builder(this)
       val notification = builder.setSmallIcon(android.R.drawable.ic_btn_speak_now)
-        .setContentTitle("Local call recording test")
-        .setContentText("Microphone recording armed for this call")
+        .setContentTitle("Vaani Call Recording")
+        .setContentText("Recording active call (fallback mode)")
         .setOngoing(true).build()
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         startForeground(7821, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
@@ -196,35 +202,71 @@ class CallRecordingService : Service() {
       // noBackupFilesDir keeps sensitive recordings local and out of Android backup.
       val directory = File(noBackupFilesDir, "call-recordings")
       check(directory.isDirectory || directory.mkdirs()) { "Cannot create recording directory" }
-      output = File(directory, "call_${System.currentTimeMillis()}_${UUID.randomUUID()}.m4a")
-      @Suppress("DEPRECATION")
-      val next = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this)
-        else MediaRecorder()
-      recorder = next
-      next.setAudioSource(MediaRecorder.AudioSource.MIC)
-      next.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-      next.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-      next.setAudioChannels(1)
-      next.setAudioSamplingRate(44100)
-      next.setAudioEncodingBitRate(96000)
-      next.setOutputFile(output!!.absolutePath)
-      next.setOnErrorListener { _, what, extra ->
-        main.post {
-          if (recorder === next) {
-            Log.e(TAG, "MediaRecorder error what=$what extra=$extra")
-            finish("Recorder error", discard = true)
+      val targetFile = File(directory, "call_${System.currentTimeMillis()}_${UUID.randomUUID()}.m4a")
+      output = targetFile
+
+      if (speakerphoneAssist) {
+        try {
+          val am = getSystemService(AudioManager::class.java)
+          @Suppress("DEPRECATION")
+          if (am != null && !am.isSpeakerphoneOn) {
+            am.isSpeakerphoneOn = true
           }
+        } catch (err: Exception) {
+          Log.w(TAG, "Speakerphone assist skipped", err)
         }
       }
-      next.prepare()
-      next.start()
+
+      val audioSources = listOf(
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMMUNICATION",
+        MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION",
+        MediaRecorder.AudioSource.MIC to "MIC"
+      )
+      var startedRecorder: MediaRecorder? = null
+      var usedSourceName = "MIC"
+      var lastErr: Exception? = null
+
+      for ((srcCode, srcName) in audioSources) {
+        @Suppress("DEPRECATION")
+        val candidate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
+        try {
+          candidate.setAudioSource(srcCode)
+          candidate.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+          candidate.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+          candidate.setAudioChannels(1)
+          candidate.setAudioSamplingRate(44100)
+          candidate.setAudioEncodingBitRate(96000)
+          candidate.setOutputFile(targetFile.absolutePath)
+          candidate.setOnErrorListener { _, what, extra ->
+            main.post {
+              if (recorder === candidate) {
+                Log.e(TAG, "MediaRecorder error what=$what extra=$extra")
+                finish("Recorder error", discard = true)
+              }
+            }
+          }
+          candidate.prepare()
+          candidate.start()
+          startedRecorder = candidate
+          usedSourceName = srcName
+          break
+        } catch (err: Exception) {
+          lastErr = err
+          Log.w(TAG, "Audio source $srcName unavailable, trying fallback", err)
+          try { candidate.reset() } catch (_: Exception) {}
+          try { candidate.release() } catch (_: Exception) {}
+        }
+      }
+
+      val next = startedRecorder ?: throw (lastErr ?: IllegalStateException("No audio source available"))
+      recorder = next
       recording = true
       startedAt = SystemClock.elapsedRealtime()
       // Prime getMaxAmplitude; subsequent reads cover the elapsed interval.
       try { next.maxAmplitude } catch (_: Exception) { }
       main.postDelayed(signalCheck, 500)
-      path = output!!.absolutePath
-      Log.i(TAG, "Recording started source=MIC format=AAC/M4A path=$path; two-way audio unverified")
+      path = targetFile.absolutePath
+      Log.i(TAG, "Recording started source=$usedSourceName speakerAssist=$speakerphoneAssist path=$path")
       return path
     } catch (error: Exception) {
       Log.e(TAG, "Recording start failed (permission/device/audio contention)", error)
@@ -248,6 +290,13 @@ class CallRecordingService : Service() {
     } finally {
       recording = false
       try { active.release() } catch (error: Exception) { Log.e(TAG, "Recorder release failed", error) }
+      if (speakerphoneAssist) {
+        try {
+          val am = getSystemService(AudioManager::class.java)
+          @Suppress("DEPRECATION")
+          if (am != null && am.isSpeakerphoneOn) am.isSpeakerphoneOn = false
+        } catch (_: Exception) {}
+      }
     }
     val file = output
     if (!valid || file == null || file.length() == 0L) {

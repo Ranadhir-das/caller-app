@@ -154,7 +154,10 @@ export function findBestRecordingForCall(
   });
 
   const windowStart = startMs - 35_000;
-  const windowEnd = safeEndMs + 150_000;
+  const windowEnd = safeEndMs + 180_000;
+  // Exact 10-digit phone number matches get a wider ±10 min safety margin for delayed OEM file flushes (e.g. Poco/MIUI)
+  const phoneWindowStart = startMs - 10 * 60_000;
+  const phoneWindowEnd = safeEndMs + 10 * 60_000;
 
   let best: RecordingMatchResult | null = null;
 
@@ -168,11 +171,18 @@ export function findBestRecordingForCall(
     const fileModMs = file.lastModified || 0;
     const nameTsMs = parseTimestampFromFilename(file.name);
 
-    const modInWindow = fileModMs >= windowStart && fileModMs <= windowEnd;
-    const nameInWindow = nameTsMs !== null && nameTsMs >= startMs - 90_000 && nameTsMs <= safeEndMs + 90_000;
+    const phoneScore = scorePhoneMatch(call.phone, file.name);
+    const modInWindow =
+      phoneScore >= 80
+        ? fileModMs >= phoneWindowStart && fileModMs <= phoneWindowEnd
+        : fileModMs >= windowStart && fileModMs <= windowEnd;
+    const nameInWindow =
+      nameTsMs !== null &&
+      (phoneScore >= 80
+        ? nameTsMs >= phoneWindowStart && nameTsMs <= phoneWindowEnd
+        : nameTsMs >= startMs - 120_000 && nameTsMs <= safeEndMs + 120_000);
     if (!modInWindow && !nameInWindow) continue;
 
-    const phoneScore = scorePhoneMatch(call.phone, file.name);
     const nameScore = phoneScore === 0 ? scoreLeadNameMatch(call.leadName, file.name) : 0;
 
     // Distance from call end (OEM recorders finalize at call end) or call start (if filename time)
@@ -184,6 +194,7 @@ export function findBestRecordingForCall(
     if (bestDeltaMs <= 25_000) timeScore = 40;
     else if (bestDeltaMs <= 60_000) timeScore = 28;
     else if (bestDeltaMs <= 120_000) timeScore = 15;
+    else if (bestDeltaMs <= 300_000) timeScore = 8;
     else timeScore = 5;
 
     let durationScore = 0;
@@ -228,5 +239,34 @@ export function findBestRecordingForCall(
     }
   }
 
+  return best;
+}
+
+/** Auto-ranks recent calls for a shared audio file (e.g. Google Phone "Share -> Vaani"). */
+export function findBestCallForSharedAudio<T extends MatchableCall>(
+  sharedFile: Pick<RecordingCandidateFile, 'name' | 'lastModified'>,
+  calls: T[]
+): { call: T; score: number } | null {
+  let best: { call: T; score: number } | null = null;
+  const fileTs = parseTimestampFromFilename(sharedFile.name) || sharedFile.lastModified || 0;
+
+  for (const call of calls) {
+    const phoneScore = scorePhoneMatch(call.phone, sharedFile.name);
+    const nameScore = phoneScore === 0 ? scoreLeadNameMatch(call.leadName, sharedFile.name) : 0;
+    let timeScore = 0;
+    if (fileTs > 0) {
+      const callEnd = new Date(call.endedAt || call.startedAt).getTime();
+      if (!isNaN(callEnd)) {
+        const diff = Math.abs(fileTs - callEnd);
+        if (diff <= 120_000) timeScore = 40;
+        else if (diff <= 600_000) timeScore = 25;
+        else if (diff <= 3600_000) timeScore = 10;
+      }
+    }
+    const total = phoneScore + nameScore + timeScore;
+    if (total > 0 && (!best || total > best.score)) {
+      best = { call, score: total };
+    }
+  }
   return best;
 }

@@ -31,6 +31,7 @@ class CallstateModule : Module() {
 
     AsyncFunction("startRecording") { CallRecordingService.start() }.runOnQueue(Queues.MAIN)
     AsyncFunction("stopRecording") { CallRecordingService.stop("JS stop/unmount") }.runOnQueue(Queues.MAIN)
+    Function("setSpeakerphoneAssist") { enabled: Boolean -> CallRecordingService.setSpeakerphoneAssist(enabled) }
     Function("isRecording") { CallRecordingService.isRecording() }
     Function("getRecordingPath") { CallRecordingService.getRecordingPath() }
     Function("getRecordingWarning") { CallRecordingService.getRecordingWarning() }

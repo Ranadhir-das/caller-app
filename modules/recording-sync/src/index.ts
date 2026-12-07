@@ -10,15 +10,42 @@ export type DeviceRecordingProfile = {
   androidVersion: string;
   sdkInt: number;
   brandFamily: BrandFamily;
+  isOnePlus?: boolean;
+  isPoco?: boolean;
+  oDialerLikelyIncompatible?: boolean;
   defaultDialerPackage: string;
   hasOplusRecorder: boolean;
   hasODialer: boolean;
+  hasOnePlusDialer?: boolean;
   hasSamsungDialer: boolean;
   hasGoogleDialer: boolean;
   hasMiuiRecorder: boolean;
   hasVivoDialer: boolean;
+  hasCubeAcr?: boolean;
+  hasAcrPhone?: boolean;
+  hasTruecaller?: boolean;
   hasAudioPermission?: boolean;
+  hasAllFilesAccess?: boolean;
   suggestedRelativePaths: string[];
+};
+
+export type FolderDiagnosticSummary = {
+  path: string;
+  exists: boolean;
+  readable: boolean;
+  hasNomedia: boolean;
+  audioCount: number;
+  latestFile?: string | null;
+};
+
+export type RecordingStorageDiagnostic = {
+  hasAllFilesAccess: boolean;
+  hasAudioPermission: boolean;
+  hasCallLogPermission: boolean;
+  mediaStoreAudioCount: number;
+  mediaStoreFilesCount: number;
+  directStorageCount: number;
+  folderSummaries: FolderDiagnosticSummary[];
 };
 
 export type PickedFolderResult = {
@@ -88,6 +115,9 @@ export type AudioPlaybackState = {
 type RecordingSyncNative = {
   hasAudioReadPermission(): boolean;
   hasCallLogPermission?(): boolean;
+  hasAllFilesAccess?(): boolean;
+  openAllFilesAccessSettings?(): Promise<boolean>;
+  diagnoseRecordingStorage?(): Promise<RecordingStorageDiagnostic>;
   getRequiredAudioPermissionName(): string;
   scanMediaStoreCallRecordings(minModifiedMs: number, maxResults: number): Promise<ScannedRecordingFile[]>;
   scanRecentIncomingCalls?(minDateMs: number, maxResults: number): Promise<DeviceIncomingCall[]>;
@@ -143,6 +173,25 @@ export function hasCallLogPermission(): boolean {
   } catch {
     return false;
   }
+}
+
+export function hasAllFilesAccess(): boolean {
+  if (!nativeModule || typeof nativeModule.hasAllFilesAccess !== 'function') return false;
+  try {
+    return nativeModule.hasAllFilesAccess();
+  } catch {
+    return false;
+  }
+}
+
+export async function openAllFilesAccessSettings(): Promise<boolean> {
+  if (!nativeModule || typeof nativeModule.openAllFilesAccessSettings !== 'function') return false;
+  return nativeModule.openAllFilesAccessSettings();
+}
+
+export async function diagnoseRecordingStorage(): Promise<RecordingStorageDiagnostic | null> {
+  if (!nativeModule || typeof nativeModule.diagnoseRecordingStorage !== 'function') return null;
+  return nativeModule.diagnoseRecordingStorage();
 }
 
 export async function requestCallLogPermission(): Promise<boolean> {

@@ -2,6 +2,7 @@ import { Platform } from 'react-native';
 import CallstateModule from '../../modules/callstate/src/CallstateModule';
 import {
   checkFolderAccess,
+  hasAllFilesAccess,
   hasAudioReadPermission,
   hasCallLogPermission,
   isRecordingSyncNativeAvailable,
@@ -34,6 +35,7 @@ export type RecordingSyncSnapshot = {
   busy: boolean;
   progressText: string | null;
   audioPermissionGranted: boolean;
+  allFilesAccessGranted: boolean;
   callLogPermissionGranted: boolean;
   syncReady: boolean;
   config: RecordingSyncConfig;
@@ -51,6 +53,7 @@ let snapshot: RecordingSyncSnapshot = {
   busy: false,
   progressText: null,
   audioPermissionGranted: false,
+  allFilesAccessGranted: false,
   callLogPermissionGranted: false,
   syncReady: false,
   config: { ...DEFAULT_RECORDING_SYNC_CONFIG },
@@ -132,10 +135,12 @@ export async function refreshRecordingSyncSnapshot(userId: number): Promise<Reco
     listRecordingSyncJobs(userId),
   ]);
   const audioPermissionGranted = isRecordingSyncNativeAvailable() && hasAudioReadPermission();
+  const allFilesAccessGranted = isRecordingSyncNativeAvailable() && hasAllFilesAccess();
   const callLogPermissionGranted = isRecordingSyncNativeAvailable() && hasCallLogPermission();
-  const syncReady = audioPermissionGranted || Boolean(config.folderUri);
+  const syncReady = allFilesAccessGranted || audioPermissionGranted || Boolean(config.folderUri);
   emit({
     audioPermissionGranted,
+    allFilesAccessGranted,
     callLogPermissionGranted,
     syncReady,
     config,
@@ -213,7 +218,7 @@ export async function enqueueCallForRecordingSync(params: {
 }): Promise<void> {
   if (Platform.OS !== 'android' || !isRecordingSyncNativeAvailable()) return;
   const config = await readRecordingSyncConfig(params.userId);
-  const canAutoScan = hasAudioReadPermission() || Boolean(config.folderUri);
+  const canAutoScan = hasAllFilesAccess() || hasAudioReadPermission() || Boolean(config.folderUri);
 
   await upsertRecordingSyncJob(params.userId, {
     callId: params.callId,
@@ -308,14 +313,15 @@ async function collectDeviceRecordingCandidates(
     }
   };
 
-  // 1. Primary zero-folder path: Android MediaStore.Audio.Media (< 5ms across ALL OEM brands!)
-  const hasPerm = hasAudioReadPermission();
+  // 1. Primary multi-layer path: Direct Storage (when All Files Access granted — bypasses .nomedia on Poco/MIUI!)
+  //    + MediaStore.Audio.Media + MediaStore.Files
+  const hasPerm = hasAllFilesAccess() || hasAudioReadPermission();
   if (hasPerm) {
     try {
-      const mediaFiles = await scanMediaStoreCallRecordings(scanSinceMs, 120);
+      const mediaFiles = await scanMediaStoreCallRecordings(scanSinceMs, 160);
       pushUnique(mediaFiles);
     } catch (err) {
-      console.warn('RECORDING_SYNC: MediaStore scan warning:', err);
+      console.warn('RECORDING_SYNC: MediaStore/direct scan warning:', err);
     }
   }
 
@@ -391,7 +397,9 @@ export async function processPendingRecordingSync(params: {
       emit({ busy: true, progressText: 'Scanning device call recordings...' });
 
       const audioPerm = hasAudioReadPermission();
+      const allFilesPerm = hasAllFilesAccess();
       const callLogPerm = hasCallLogPermission();
+      const hasAnyStoragePerm = allFilesPerm || audioPerm;
 
       // Pre-scan MediaStore once if we need filename-based incoming fallback (when CallLog permission isn't granted)
       let preScannedFiles: ScannedRecordingFile[] | null = null;
@@ -434,13 +442,13 @@ export async function processPendingRecordingSync(params: {
         }
       }
 
-      // Discover & sync CRM-matched INCOMING callbacks (CallLog primary + MediaStore filename fallback)
-      if (shouldCheckIncoming && (callLogPerm || audioPerm || Boolean(config.folderUri))) {
+      // Discover & sync CRM-matched INCOMING callbacks (CallLog primary + MediaStore/direct filename fallback)
+      if (shouldCheckIncoming && (callLogPerm || hasAnyStoragePerm || Boolean(config.folderUri))) {
         try {
           emit({ progressText: 'Checking incoming CRM callbacks...' });
           const currentJobs = await listRecordingSyncJobs(params.userId);
           const claimedSoFar = await getClaimedFingerprints(params.userId);
-          if (!callLogPerm && (audioPerm || config.folderUri)) {
+          if (!callLogPerm && (hasAnyStoragePerm || config.folderUri)) {
             const collected = await collectDeviceRecordingCandidates(config, Date.now() - 72 * 3600 * 1000);
             preScannedFiles = collected.files;
             if (collected.detectedFolder && collected.detectedFolder !== config.detectedFolderPath) {
@@ -514,8 +522,9 @@ export async function processPendingRecordingSync(params: {
         }
         emit({
           audioPermissionGranted: audioPerm,
+          allFilesAccessGranted: allFilesPerm,
           callLogPermissionGranted: callLogPerm,
-          syncReady: audioPerm || Boolean(config.folderUri),
+          syncReady: hasAnyStoragePerm || Boolean(config.folderUri),
           config,
           jobs: allJobs,
           ...summarizeJobs(allJobs),
@@ -714,8 +723,9 @@ export async function processPendingRecordingSync(params: {
       });
       emit({
         audioPermissionGranted: audioPerm,
+        allFilesAccessGranted: allFilesPerm,
         callLogPermissionGranted: callLogPerm,
-        syncReady: audioPerm || Boolean(updatedConfig.folderUri),
+        syncReady: hasAnyStoragePerm || Boolean(updatedConfig.folderUri),
         config: updatedConfig,
         jobs: finalJobs,
         ...summarizeJobs(finalJobs),

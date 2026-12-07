@@ -73,7 +73,7 @@ const dialer = mustExist('src/app/dialer.tsx');
 assert(dialer.includes('params.enquiry_id'), 'dialer.tsx must support enquiry_id callback loop');
 
 const appJson = JSON.parse(mustExist('app.json'));
-assert.strictEqual(appJson.expo.version, '2.4.0', 'app.json version should be 2.4.0');
-assert.strictEqual(appJson.expo.android.versionCode, 37, 'app.json android.versionCode should be 37');
+assert.strictEqual(appJson.expo.version, '2.5.0', 'app.json version should be 2.5.0');
+assert.strictEqual(appJson.expo.android.versionCode, 38, 'app.json android.versionCode should be 38');
 
 console.log('PASS: All enquiry calls native, service, UI, routing, and version checks succeeded.');

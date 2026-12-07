@@ -1,9 +1,11 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
   <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
   <uses-permission android:name="android.permission.READ_CALL_LOG" />
+  <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
   <queries>
     <package android:name="com.oplus.dialer" />
     <package android:name="com.oplus.callrecorder" />
+    <package android:name="com.oneplus.dialer" />
     <package android:name="com.coloros.soundrecorder" />
     <package android:name="com.samsung.android.dialer" />
     <package android:name="com.google.android.dialer" />
@@ -11,5 +13,8 @@
     <package android:name="com.android.soundrecorder" />
     <package android:name="com.vivo.dialer" />
     <package android:name="com.iqoo.secure" />
+    <package android:name="com.catalinagroup.callrecorder" />
+    <package android:name="com.nll.cb" />
+    <package android:name="com.truecaller" />
   </queries>
 </manifest>
