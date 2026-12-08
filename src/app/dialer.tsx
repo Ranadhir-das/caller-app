@@ -1,5 +1,7 @@
 import { AUTO_CALL_RECORDING_ENABLED } from '@/services/recordingPolicy';
-import { getRecordingSyncSnapshot } from '@/services/recordingSyncEngine';
+import { enqueueCallForRecordingSync, getRecordingSyncSnapshot } from '@/services/recordingSyncEngine';
+import { completeEnquiryCallback } from '@/services/enquiryCalls';
+import { safeDeleteStagedRecording, uploadStagedRecordingFile } from '@/services/recordingUploads';
 import { acknowledgeCallStarted } from '@/services/callLifecycle';
 import { useAppStyles, type AppColors } from '@/context/AppThemeContext';
 import { useDialerSession } from '@/context/DialerSessionContext';
@@ -32,8 +34,8 @@ export default function DialerScreen() {
 
 function ActiveDialer() {
   const styles = useAppStyles(createStyles);
-  const { leads, releaseClaim, markCallStarted } = useLeads();
-  const { user } = useAuth();
+  const { leads, releaseClaim, markCallStarted, refresh } = useLeads();
+  const { user, token } = useAuth();
 
   const {
     pauseSession,
@@ -317,12 +319,80 @@ function ActiveDialer() {
 
     if (!mountedRef.current) return;
     if (params.enquiry_id) {
+      const enquiryIdNum = Number(params.enquiry_id);
+      const callbackEventId = draftIdRef.current || newCallId();
+      const startedIso = callStartedAtRef.current || callEndedAtRef.current || new Date().toISOString();
+      const endedIso = callEndedAtRef.current || new Date().toISOString();
+      const durationSec = Math.max(0, callDurationSecondsRef.current || 0);
+      let loggedCallId: number | null = null;
+
+      if (token && user && Number.isFinite(enquiryIdNum) && enquiryIdNum > 0) {
+        try {
+          const cbRes = await completeEnquiryCallback(token, enquiryIdNum, {
+            started_at: startedIso,
+            ended_at: endedIso,
+            duration_seconds: durationSec,
+            client_event_id: callbackEventId,
+            increment_attempt: false,
+          });
+          loggedCallId = cbRes.call_id;
+
+          // Immediately queue OEM auto-sync recording upload for THIS exact callback call timestamp & duration
+          if (loggedCallId) {
+            if (recordingPath) {
+              void uploadStagedRecordingFile({
+                callId: loggedCallId,
+                localPath: recordingPath,
+                durationSeconds: durationSec,
+                token,
+                sourceType: 'DEVICE_MIC',
+              })
+                .then(() => safeDeleteStagedRecording(recordingPath!))
+                .catch(() => {
+                  // Fall back to OEM auto-sync engine if in-app mic upload fails
+                  void enqueueCallForRecordingSync({
+                    userId: user.id,
+                    token,
+                    callId: loggedCallId!,
+                    phone: currentLead.phone,
+                    leadName: currentLead.name,
+                    direction: 'OUTBOUND',
+                    startedAt: startedIso,
+                    endedAt: endedIso,
+                    durationSeconds: durationSec,
+                  }).catch(() => {});
+                });
+            } else {
+              void enqueueCallForRecordingSync({
+                userId: user.id,
+                token,
+                callId: loggedCallId,
+                phone: currentLead.phone,
+                leadName: currentLead.name,
+                direction: 'OUTBOUND',
+                startedAt: startedIso,
+                endedAt: endedIso,
+                durationSeconds: durationSec,
+              }).catch(() => {});
+            }
+          }
+          void refresh().catch(() => {});
+        } catch (err) {
+          console.warn('DIALER: callback-complete network error (will pass fallback to enquiry-details):', err);
+        }
+      }
+
+      if (!mountedRef.current) return;
       router.replace({
         pathname: '/enquiry-details' as never,
         params: {
           id: params.enquiry_id,
           after_call: '1',
-          callback_duration: String(callDurationSecondsRef.current),
+          callback_duration: String(durationSec),
+          callback_started_at: startedIso,
+          callback_ended_at: endedIso,
+          callback_event_id: callbackEventId,
+          ...(loggedCallId ? { callback_call_id: String(loggedCallId) } : {}),
         },
       });
       return;

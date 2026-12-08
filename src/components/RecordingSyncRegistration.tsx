@@ -144,15 +144,25 @@ function AndroidRecordingSyncRegistration() {
             });
           }
           if (wasIncomingRinging) {
-            setTimeout(() => {
-              if (!active || isCallFlowScreenActive()) return;
-              void syncDeviceEnquiryCalls({
-                userId: user.id,
-                token,
-                lookbackDays: 2,
-                uploadRecordings: true,
-              }).catch(() => {});
-            }, 3000);
+            // Probe at +4s, +16s, and +45s so slow OEM recorders (MIUI/Poco, ODialer, Samsung)
+            // finish flushing & indexing before matching/uploading incoming enquiry audio.
+            for (const delayMs of [4000, 16000, 45000]) {
+              setTimeout(() => {
+                if (!active || isCallFlowScreenActive()) return;
+                void syncDeviceEnquiryCalls({
+                  userId: user.id,
+                  token,
+                  lookbackDays: 2,
+                  uploadRecordings: true,
+                })
+                  .then((res) => {
+                    if (active && (res.recordingsUploadedCount > 0 || res.existingCrmLeadsCount > 0)) {
+                      void refresh().catch(() => {});
+                    }
+                  })
+                  .catch(() => {});
+              }, delayMs);
+            }
           }
         }
       });
@@ -188,8 +198,9 @@ function AndroidRecordingSyncRegistration() {
       if (!Number.isSafeInteger(callId) || callId <= 0) continue;
 
       const endedMs = new Date(item.calledAt).getTime();
-      // Only auto-enqueue freshly saved calls from the last 15 minutes
-      if (!isNaN(endedMs) && nowMs - endedMs > 15 * 60 * 1000) continue;
+      // Auto-enqueue freshly saved outbound calls (last 15 min) AND recently synced INBOUND calls (last 72h)
+      const maxAgeMs = item.direction === 'INBOUND' ? 72 * 3600 * 1000 : 15 * 60 * 1000;
+      if (!isNaN(endedMs) && nowMs - endedMs > maxAgeMs) continue;
 
       const startedAt =
         item.startedAt ||

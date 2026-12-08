@@ -1,7 +1,7 @@
 import { courseLabel } from '@/services/courses';
 import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeContext';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { apiRequest, ApiError } from '@/services/api';
 import {
@@ -34,7 +34,7 @@ export default function LeadDetailsScreen() {
   const { colors, mode } = useAppTheme();
   const styles = useAppStyles(createStyles);
   const { id, fromNotification } = useLocalSearchParams<{ id: string; fromNotification?: string }>();
-  const { leads, refresh } = useLeads();
+  const { leads, callHistory, refresh } = useLeads();
   const { token } = useAuth();
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
@@ -73,6 +73,29 @@ export default function LeadDetailsScreen() {
   const [counselorReload, setCounselorReload] = useState(0);
   const leadStatus = lead?.status;
   const hasLead = Boolean(lead);
+
+  const leadCalls = useMemo(() => {
+    if (!lead) return [];
+    const leadDigits = (lead.phone || '').replace(/[^0-9]/g, '').slice(-10);
+    return callHistory
+      .filter((c) => {
+        if (c.leadId && String(c.leadId) === String(lead.id)) return true;
+        if (leadDigits.length >= 10) {
+          const cDigits = (c.phone || '').replace(/[^0-9]/g, '').slice(-10);
+          return cDigits === leadDigits;
+        }
+        return false;
+      })
+      .sort((a, b) => new Date(b.calledAt).getTime() - new Date(a.calledAt).getTime());
+  }, [callHistory, lead]);
+  const connectedLeadCalls = useMemo(
+    () => leadCalls.filter((c) => (c.durationSeconds || 0) > 0).length,
+    [leadCalls]
+  );
+  const recordedLeadCalls = useMemo(
+    () => leadCalls.filter((c) => Boolean(c.hasRecording)).length,
+    [leadCalls]
+  );
 
   const loadCounselorState = useCallback(() => {
     if (!token || !id || !hasLead) {
@@ -530,6 +553,59 @@ export default function LeadDetailsScreen() {
             </Text>
           </View>
         </View>
+
+        {/* Call History & Recordings for this Lead */}
+        {leadCalls.length > 0 ? (
+          <>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 18, marginBottom: 8 }}>
+              <Text style={[styles.sectionTitle, { marginTop: 0, marginBottom: 0 }]}>
+                Call History ({leadCalls.length})
+              </Text>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: colors.muted }}>
+                {connectedLeadCalls} connected · {recordedLeadCalls} 🎙️
+              </Text>
+            </View>
+            <View style={styles.notesCard}>
+              {leadCalls.slice(0, 10).map((c, idx) => (
+                <Pressable
+                  key={c.id}
+                  onPress={() =>
+                    router.push({
+                      pathname: '/call-history-details',
+                      params: { id: c.id },
+                    })
+                  }
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    paddingVertical: 8,
+                    borderTopWidth: idx === 0 ? 0 : 1,
+                    borderTopColor: colors.border,
+                    gap: 8,
+                  }}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 13.5, fontWeight: '700', color: colors.text }}>
+                      {c.direction === 'INBOUND' ? '↙ Incoming' : '↗ Outgoing'} · {c.durationSeconds ?? 0}s
+                      {c.hasRecording ? ' · 🎙️' : ''}
+                    </Text>
+                    <Text style={{ fontSize: 12, color: colors.muted, marginTop: 2 }}>
+                      {new Date(c.calledAt).toLocaleString('en-IN', {
+                        day: '2-digit',
+                        month: 'short',
+                        hour: 'numeric',
+                        minute: '2-digit',
+                      })}{' '}
+                      · {getStatusLabel(c.outcome as Lead['status'])}
+                    </Text>
+                  </View>
+                  <Text style={{ fontSize: 18, color: colors.muted }}>›</Text>
+                </Pressable>
+              ))}
+            </View>
+          </>
+        ) : null}
 
         {/* Call Student */}
 

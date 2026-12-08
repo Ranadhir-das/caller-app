@@ -15,6 +15,8 @@ import { API_BASE_URL, CRM_BASE_URL, apiRequest } from './api';
 import { normalizeIndianPhone10 } from './incomingCallSync';
 import { findBestRecordingForCall, makeFileFingerprint, type MatchableCall } from './recordingMatcher';
 import { readRecordingSyncConfig } from './recordingSyncConfig';
+import { processPendingRecordingSync } from './recordingSyncEngine';
+import { upsertRecordingSyncJob } from './recordingSyncQueue';
 import { localRecording, safeDeleteStagedRecording } from './recordingUploads';
 
 export type EnquiryCallType = 'RECEIVED' | 'MISSED';
@@ -75,6 +77,7 @@ export type EnquiryCallItem = {
 export type EnquiryTimelineItem = {
   kind: 'ENQUIRY' | 'CALL';
   id: number;
+  call_id?: number | null;
   is_current: boolean;
   call_type: string;
   call_type_display: string;
@@ -91,6 +94,9 @@ export type EnquiryTimelineItem = {
 };
 
 export type EnquiryCallDetail = EnquiryCallItem & {
+  total_calls_count?: number;
+  connected_calls_count?: number;
+  outbound_callbacks_count?: number;
   call_history_for_number: EnquiryTimelineItem[];
 };
 
@@ -308,6 +314,43 @@ export async function recordEnquiryCallbackAttempt(
   });
 }
 
+export type CompleteEnquiryCallbackInput = {
+  started_at: string;
+  ended_at?: string;
+  duration_seconds: number;
+  client_event_id?: string;
+  notes?: string;
+  increment_attempt?: boolean;
+};
+
+export type CompleteEnquiryCallbackResponse = {
+  enquiry: EnquiryCallItem;
+  call: {
+    id: number;
+    lead: number | null;
+    phone_number: string;
+    direction: 'OUTBOUND' | 'INBOUND';
+    started_at: string;
+    ended_at: string | null;
+    duration_seconds: number;
+    has_recording?: boolean;
+  };
+  call_id: number;
+  created: boolean;
+};
+
+export async function completeEnquiryCallback(
+  token: string,
+  enquiryId: number,
+  payload: CompleteEnquiryCallbackInput
+): Promise<CompleteEnquiryCallbackResponse> {
+  return apiRequest<CompleteEnquiryCallbackResponse>(`/calls/enquiries/${enquiryId}/callback-complete/`, {
+    method: 'POST',
+    token,
+    body: payload,
+  });
+}
+
 export type SaveEnquiryOutcomeInput = {
   outcome: string;
   notes?: string;
@@ -318,6 +361,10 @@ export type SaveEnquiryOutcomeInput = {
   callback_at?: string | null;
   create_lead?: boolean;
   call_id?: number | null;
+  callback_started_at?: string | null;
+  callback_ended_at?: string | null;
+  callback_duration_seconds?: number | null;
+  callback_client_event_id?: string | null;
   resolve_related_missed?: boolean;
 };
 
@@ -438,28 +485,38 @@ async function scanAvailableDeviceRecordings(userId: number, minModifiedMs: numb
   return files;
 }
 
-/** Find a matching local OEM recording file on the phone for immediate playback or upload. */
-export async function findLocalRecordingForEnquiry(
+/** Find a matching local OEM recording file on the phone for any call or enquiry window. */
+export async function findLocalRecordingForCallWindow(
   userId: number,
-  enquiry: Pick<EnquiryCallItem, 'id' | 'phone_number' | 'display_name' | 'started_at' | 'ended_at' | 'duration_seconds'>
+  target: MatchableCall
 ): Promise<ScannedRecordingFile | null> {
   if (Platform.OS !== 'android') return null;
-  const startedMs = new Date(enquiry.started_at).getTime();
+  const startedMs = new Date(target.startedAt).getTime();
   if (isNaN(startedMs)) return null;
   const minTs = Math.max(0, startedMs - 6 * 3600 * 1000);
   const files = await scanAvailableDeviceRecordings(userId, minTs);
   if (files.length === 0) return null;
+  const match = findBestRecordingForCall(target, files, new Set());
+  return match?.file ?? null;
+}
 
-  const target: MatchableCall = {
+/** Find a matching local OEM recording file on the phone for immediate playback or upload. */
+export async function findLocalRecordingForEnquiry(
+  userId: number,
+  enquiry: Pick<
+    EnquiryCallItem,
+    'id' | 'phone_number' | 'display_name' | 'caller_contact_name' | 'started_at' | 'ended_at' | 'duration_seconds'
+  >
+): Promise<ScannedRecordingFile | null> {
+  return findLocalRecordingForCallWindow(userId, {
     callId: enquiry.id,
     phone: enquiry.phone_number,
     leadName: enquiry.display_name,
+    cachedContactName: enquiry.caller_contact_name || undefined,
     startedAt: enquiry.started_at,
     endedAt: enquiry.ended_at || enquiry.started_at,
     durationSeconds: enquiry.duration_seconds || 0,
-  };
-  const match = findBestRecordingForCall(target, files, new Set());
-  return match?.file ?? null;
+  });
 }
 
 /**
@@ -527,12 +584,43 @@ export async function syncDeviceEnquiryCalls(params: {
 
       publishEnquiryCounts(apiRes.summary);
 
+      // Step 3a: Enqueue any existing CRM Lead inbound calls synced during this scan
+      // so their OEM recordings are NEVER skipped (fixes missing recordings on existing CRM inbound leads!)
+      let queuedCrmLeadCalls = 0;
+      if (params.uploadRecordings !== false && Array.isArray(apiRes.existing_crm_synced)) {
+        for (const sc of apiRes.existing_crm_synced) {
+          if (sc.has_recording || !sc.phone_number) continue;
+          if ((sc.duration_seconds || 0) <= 0) continue;
+          await upsertRecordingSyncJob(params.userId, {
+            callId: sc.id,
+            phone: sc.phone_number,
+            leadName: sc.lead_name || sc.phone_number,
+            direction: 'INBOUND',
+            startedAt: sc.started_at,
+            endedAt: sc.ended_at || sc.started_at,
+            durationSeconds: sc.duration_seconds || 0,
+            sourceType: 'OEM_AUTO_SYNC',
+          }).catch(() => {});
+          queuedCrmLeadCalls += 1;
+        }
+      }
+
       // Step 3b: Auto-attach & upload OEM recordings for RECEIVED enquiries without audio yet
       let recordingsUploadedCount = 0;
       if (params.uploadRecordings !== false) {
-        const candidatesNeedingAudio = (apiRes.enquiries || [])
-          .filter((item) => item.call_type === 'RECEIVED' && item.duration_seconds > 0 && !item.has_recording)
-          .slice(0, 15);
+        const allReceived = (apiRes.enquiries || []).filter(
+          (item) => item.call_type === 'RECEIVED' && item.duration_seconds > 0
+        );
+        const candidatesNeedingAudio = allReceived.filter((item) => !item.has_recording).slice(0, 40);
+        const siblingPool: MatchableCall[] = allReceived.map((item) => ({
+          callId: item.id,
+          phone: item.phone_number,
+          leadName: item.display_name,
+          cachedContactName: item.caller_contact_name || undefined,
+          startedAt: item.started_at,
+          endedAt: item.ended_at || item.started_at,
+          durationSeconds: item.duration_seconds,
+        }));
 
         if (candidatesNeedingAudio.length > 0) {
           const audioFiles = await scanAvailableDeviceRecordings(params.userId, minDateMs - 3600 * 1000);
@@ -543,11 +631,12 @@ export async function syncDeviceEnquiryCalls(params: {
                 callId: enq.id,
                 phone: enq.phone_number,
                 leadName: enq.display_name,
+                cachedContactName: enq.caller_contact_name || undefined,
                 startedAt: enq.started_at,
                 endedAt: enq.ended_at || enq.started_at,
                 durationSeconds: enq.duration_seconds,
               };
-              const best = findBestRecordingForCall(target, audioFiles, usedFingerprints);
+              const best = findBestRecordingForCall(target, audioFiles, usedFingerprints, siblingPool);
               if (!best) continue;
 
               let stagedPath: string | null = null;
@@ -576,6 +665,15 @@ export async function syncDeviceEnquiryCalls(params: {
             }
           }
         }
+      }
+
+      if (queuedCrmLeadCalls > 0) {
+        void processPendingRecordingSync({
+          userId: params.userId,
+          token: params.token,
+          manual: false,
+          includeIncoming: false,
+        }).catch(() => {});
       }
 
       return {

@@ -23,6 +23,7 @@ export type MatchableCall = {
   callId: number;
   phone: string;
   leadName?: string;
+  cachedContactName?: string;
   startedAt: string;
   endedAt?: string;
   durationSeconds?: number;
@@ -144,13 +145,13 @@ export function findBestRecordingForCall(
   const endMs = call.endedAt ? new Date(call.endedAt).getTime() : startMs + callDurSec * 1000;
   const safeEndMs = isNaN(endMs) ? startMs + callDurSec * 1000 : Math.max(startMs, endMs);
 
-  // Check if another call happened in close temporal proximity (within ±60s)
+  // Check if another call happened in close temporal proximity (within ±15s)
   const hasNearbySiblingCall = otherCalls.some((other) => {
     if (other.callId === call.callId) return false;
     const oStart = new Date(other.startedAt).getTime();
     if (isNaN(oStart)) return false;
     const oEnd = other.endedAt ? new Date(other.endedAt).getTime() : oStart + (other.durationSeconds || 0) * 1000;
-    return oStart <= safeEndMs + 60_000 && oEnd >= startMs - 60_000;
+    return oStart <= safeEndMs + 15_000 && oEnd >= startMs - 15_000;
   });
 
   const windowStart = startMs - 35_000;
@@ -183,7 +184,13 @@ export function findBestRecordingForCall(
         : nameTsMs >= startMs - 120_000 && nameTsMs <= safeEndMs + 120_000);
     if (!modInWindow && !nameInWindow) continue;
 
-    const nameScore = phoneScore === 0 ? scoreLeadNameMatch(call.leadName, file.name) : 0;
+    const nameScore =
+      phoneScore === 0
+        ? Math.max(
+            scoreLeadNameMatch(call.leadName, file.name),
+            scoreLeadNameMatch(call.cachedContactName, file.name)
+          )
+        : 0;
 
     // Distance from call end (OEM recorders finalize at call end) or call start (if filename time)
     const endDeltaMs = fileModMs > 0 ? Math.abs(fileModMs - safeEndMs) : Number.MAX_SAFE_INTEGER;
@@ -226,9 +233,9 @@ export function findBestRecordingForCall(
       phoneScore === 0 &&
       nameScore === 0 &&
       !hasNearbySiblingCall &&
-      endDeltaMs <= 75_000 &&
       durationScore >= 0 &&
-      totalScore >= 55
+      ((endDeltaMs <= 75_000 && totalScore >= 55) ||
+        (endDeltaMs <= 20_000 && (fileDurSec === null || callDurSec === 0) && timeScore >= 40))
     ) {
       accepted = true;
       reason = 'time_and_duration';

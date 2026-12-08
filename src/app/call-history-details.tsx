@@ -1,13 +1,23 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { courseLabel } from '@/services/courses';
 import { useAuth } from '@/context/AuthContext';
-import { apiRequest } from '@/services/api';
+import { apiDownloadFile, apiRequest, CRM_BASE_URL } from '@/services/api';
 import { launchWhatsAppHandoff } from '@/services/whatsapp';
 import { useAppStyles, type AppColors } from '@/context/AppThemeContext';
 import { router, useLocalSearchParams } from 'expo-router';
 import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { isRecordingSyncNativeAvailable, pickAudioFile } from '../../modules/recording-sync/src';
+import {
+  getNativeAudioPlaybackState,
+  isNativeAudioPlayerAvailable,
+  isRecordingSyncNativeAvailable,
+  pauseNativeAudio,
+  pickAudioFile,
+  playNativeAudio,
+  resumeNativeAudio,
+  stopNativeAudio,
+  type AudioPlaybackState,
+} from '../../modules/recording-sync/src';
 import { attachManualRecordingToCall } from '@/services/recordingSyncEngine';
 
 import { AnimatedBackButton } from '@/components/AnimatedBackButton';
@@ -21,8 +31,61 @@ export default function CallHistoryDetailsScreen() {
   const { callHistory, refresh } = useLeads();
   const { user, token } = useAuth();
   const [attaching, setAttaching] = useState(false);
+  const [audioLoading, setAudioLoading] = useState(false);
+  const [audioState, setAudioState] = useState<AudioPlaybackState>({
+    active: false,
+    playing: false,
+    completed: false,
+    durationMs: 0,
+    positionMs: 0,
+  });
+
+  useEffect(() => {
+    return () => {
+      void stopNativeAudio().catch(() => {});
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!audioState.active && !audioState.playing) return;
+    const timer = setInterval(() => {
+      setAudioState(getNativeAudioPlaybackState());
+    }, 350);
+    return () => clearInterval(timer);
+  }, [audioState.active, audioState.playing]);
 
   const call = callHistory.find((item) => item.id === id);
+
+  const handleTogglePlayCallAudio = async () => {
+    if (!call || !token) return;
+    if (!isNativeAudioPlayerAvailable()) {
+      Alert.alert('Audio Player', 'Audio playback requires the updated Android build of Vaani.');
+      return;
+    }
+    if (audioState.active) {
+      const next = audioState.playing ? await pauseNativeAudio() : await resumeNativeAudio();
+      setAudioState(next);
+      return;
+    }
+    setAudioLoading(true);
+    try {
+      const remoteUrl = `${CRM_BASE_URL}/api/v1/calls/${call.id}/recording/`;
+      try {
+        const next = await playNativeAudio(remoteUrl, `Token ${token}`);
+        setAudioState(next);
+      } catch {
+        const FS = await import('expo-file-system/legacy');
+        const dest = `${FS.cacheDirectory}call-audio-${call.id}.m4a`;
+        await apiDownloadFile(`/calls/${call.id}/recording/`, dest, token);
+        const next = await playNativeAudio(dest, null);
+        setAudioState(next);
+      }
+    } catch (err) {
+      Alert.alert('Playback Failed', err instanceof Error ? err.message : 'Unable to play recording.');
+    } finally {
+      setAudioLoading(false);
+    }
+  };
 
   const getOutcomeLabel = (
     outcome: CallHistory['outcome']
@@ -362,9 +425,26 @@ export default function CallHistoryDetailsScreen() {
           </Text>
           <View style={styles.notesCard}>
             {call.hasRecording ? (
-              <Text style={styles.notesText}>
-                🎙️ Recording synced to CRM{call.recordingDurationSeconds ? ` (${call.recordingDurationSeconds}s)` : ''}. Admins can listen from CRM Call Recordings.
-              </Text>
+              <View style={{ gap: 10 }}>
+                <Text style={styles.notesText}>
+                  🎙️ Recording synced to CRM{call.recordingDurationSeconds ? ` (${call.recordingDurationSeconds}s)` : ''}.
+                </Text>
+                {Platform.OS === 'android' && isNativeAudioPlayerAvailable() ? (
+                  <Pressable
+                    disabled={audioLoading}
+                    style={[styles.backButton, { marginTop: 0, alignItems: 'center' }]}
+                    onPress={() => void handleTogglePlayCallAudio()}
+                  >
+                    {audioLoading ? (
+                      <ActivityIndicator color="#fff" size="small" />
+                    ) : (
+                      <Text style={styles.backButtonText}>
+                        {audioState.active && audioState.playing ? '⏸ Pause Recording' : '▶ Listen to Recording'}
+                      </Text>
+                    )}
+                  </Pressable>
+                ) : null}
+              </View>
             ) : (
               <View style={{ gap: 10 }}>
                 <Text style={styles.notesText}>

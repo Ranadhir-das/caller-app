@@ -20,6 +20,7 @@ export type IncomingSyncCandidate = {
   started_at: string;
   ended_at?: string;
   duration_seconds: number;
+  device_call_log_id?: string;
   source: 'CALL_LOG' | 'MEDIASTORE_RECORDING' | 'CALL_STATE';
 };
 
@@ -46,9 +47,12 @@ export type IncomingCallSyncBatchResult = {
 
 const MAX_PROCESSED_KEYS = 300;
 const LOOKBACK_MS = 72 * 3600 * 1000;
+// Personal/unmatched calls from the last 24h expire after 10 minutes so newly converted leads are never permanently skipped.
+const RECENT_IGNORE_TTL_MS = 10 * 60 * 1000;
+const OLD_IGNORE_TTL_MS = 72 * 3600 * 1000;
 
 const processedKey = (userId: number) =>
-  `@incoming-call-sync-seen:v1:${encodeURIComponent(API_BASE_URL)}:${userId}`;
+  `@incoming-call-sync-seen:v2:${encodeURIComponent(API_BASE_URL)}:${userId}`;
 
 export function normalizeIndianPhone10(raw?: string | null): string {
   let digits = normalizeDigits(raw);
@@ -58,8 +62,15 @@ export function normalizeIndianPhone10(raw?: string | null): string {
   return digits;
 }
 
-export function buildIncomingCandidateKey(phone: string, startedAtMs: number): string {
+export function buildIncomingCandidateKey(
+  phone: string,
+  startedAtMs: number,
+  deviceCallLogId?: string
+): string {
   const id = normalizeIndianPhone10(phone);
+  if (deviceCallLogId) {
+    return `${id}:log:${deviceCallLogId}`;
+  }
   const bucket = Math.floor(startedAtMs / 30_000);
   return `${id}:${bucket}`;
 }
@@ -143,7 +154,7 @@ export function buildCallLogIncomingCandidates(
     const norm = normalizeIndianPhone10(entry.phoneNumber);
     if (norm.length < 7 || norm.length > 15) continue;
 
-    const key = buildIncomingCandidateKey(norm, entry.startedAtMs);
+    const key = buildIncomingCandidateKey(norm, entry.startedAtMs, entry.callLogId);
     if (seenBuckets.has(key)) continue;
     seenBuckets.add(key);
 
@@ -156,6 +167,7 @@ export function buildCallLogIncomingCandidates(
       started_at: new Date(entry.startedAtMs).toISOString(),
       ended_at: new Date(endedMs).toISOString(),
       duration_seconds: Math.max(0, Math.round(entry.durationSeconds)),
+      ...(entry.callLogId ? { device_call_log_id: entry.callLogId.trim().slice(0, 64) } : {}),
       source: 'CALL_LOG',
     });
     if (candidates.length >= 45) break;
@@ -164,23 +176,64 @@ export function buildCallLogIncomingCandidates(
   return candidates;
 }
 
-async function readIgnoredKeys(userId: number): Promise<Set<string>> {
+type IgnoredEntry = {
+  key: string;
+  cachedAt: number;
+  callStartedAt: number;
+};
+
+async function readIgnoredEntries(userId: number): Promise<Map<string, IgnoredEntry>> {
   try {
     const raw = await AsyncStorage.getItem(processedKey(userId));
-    if (!raw) return new Set();
+    if (!raw) return new Map();
     const parsed = JSON.parse(raw);
-    return new Set(Array.isArray(parsed) ? parsed : []);
+    if (!Array.isArray(parsed)) return new Map();
+    const now = Date.now();
+    const map = new Map<string, IgnoredEntry>();
+    for (const item of parsed) {
+      if (!item || typeof item.key !== 'string') continue;
+      const cachedAt = typeof item.cachedAt === 'number' ? item.cachedAt : 0;
+      const callStartedAt = typeof item.callStartedAt === 'number' ? item.callStartedAt : 0;
+      const ttl = now - callStartedAt < 24 * 3600 * 1000 ? RECENT_IGNORE_TTL_MS : OLD_IGNORE_TTL_MS;
+      if (now - cachedAt < ttl) {
+        map.set(item.key, { key: item.key, cachedAt, callStartedAt });
+      }
+    }
+    return map;
   } catch {
-    return new Set();
+    return new Map();
   }
 }
 
-async function saveIgnoredKeys(userId: number, keys: Set<string>): Promise<void> {
+async function saveIgnoredEntries(userId: number, entries: Map<string, IgnoredEntry>): Promise<void> {
   try {
-    const list = Array.from(keys).slice(-MAX_PROCESSED_KEYS);
+    const list = Array.from(entries.values())
+      .sort((a, b) => a.cachedAt - b.cachedAt)
+      .slice(-MAX_PROCESSED_KEYS);
     await AsyncStorage.setItem(processedKey(userId), JSON.stringify(list));
   } catch {
     // ignore cache write failure
+  }
+}
+
+/** Clear cached ignore entries for a phone number (e.g. after converting an enquiry into a Lead). */
+export async function clearIgnoredIncomingPhone(userId: number, phone: string): Promise<void> {
+  const norm = normalizeIndianPhone10(phone);
+  if (norm.length < 7) return;
+  try {
+    const entries = await readIgnoredEntries(userId);
+    let changed = false;
+    for (const key of Array.from(entries.keys())) {
+      if (key.startsWith(`${norm}:`)) {
+        entries.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) {
+      await saveIgnoredEntries(userId, entries);
+    }
+  } catch {
+    // ignore
   }
 }
 
@@ -209,7 +262,7 @@ export async function syncIncomingCallsWithServer(params: {
     return { syncedCalls: [], createdCount: 0, existingCount: 0, ignoredCount: 0, usedCallLog: false };
   }
 
-  const ignoredCache = params.forceRescan ? new Set<string>() : await readIgnoredKeys(params.userId);
+  const ignoredCache = params.forceRescan ? new Map<string, IgnoredEntry>() : await readIgnoredEntries(params.userId);
   const candidates: IncomingSyncCandidate[] = [];
   const candidateKeys = new Set<string>();
   const usedCallLog = hasCallLogPermission();
@@ -219,7 +272,11 @@ export async function syncIncomingCallsWithServer(params: {
     try {
       const entries = await scanRecentIncomingCalls(Date.now() - LOOKBACK_MS, 50);
       for (const item of buildCallLogIncomingCandidates(entries)) {
-        const key = buildIncomingCandidateKey(item.phone_number, new Date(item.started_at).getTime());
+        const key = buildIncomingCandidateKey(
+          item.phone_number,
+          new Date(item.started_at).getTime(),
+          item.device_call_log_id
+        );
         if (ignoredCache.has(key) || candidateKeys.has(key)) continue;
         candidateKeys.add(key);
         candidates.push(item);
@@ -255,22 +312,27 @@ export async function syncIncomingCallsWithServer(params: {
     body: { calls: batch },
   });
 
-  // Cache personal/unmatched keys so we don't re-send the same personal numbers on every foreground resume
-  const matchedKeys = new Set(
-    (response.synced || []).map((c) =>
-      buildIncomingCandidateKey(c.phone_number || c.lead_phone || '', new Date(c.started_at).getTime())
-    )
-  );
+  // Cache personal/unmatched keys temporarily (10m for <24h calls) so newly converted leads aren't blocked
+  const matchedCalls = response.synced || [];
+  const nowMs = Date.now();
   let cacheChanged = false;
   for (const item of batch) {
-    const key = buildIncomingCandidateKey(item.phone_number, new Date(item.started_at).getTime());
-    if (!matchedKeys.has(key) && !ignoredCache.has(key)) {
-      ignoredCache.add(key);
+    const itemNorm = normalizeIndianPhone10(item.phone_number);
+    const itemStartMs = new Date(item.started_at).getTime();
+    const matched = matchedCalls.some((c) => {
+      const cNorm = normalizeIndianPhone10(c.phone_number || c.lead_phone || '');
+      if (cNorm !== itemNorm) return false;
+      const cStartMs = new Date(c.started_at).getTime();
+      return !isNaN(cStartMs) && Math.abs(cStartMs - itemStartMs) <= 20_000;
+    });
+    const key = buildIncomingCandidateKey(item.phone_number, itemStartMs, item.device_call_log_id);
+    if (!matched && !ignoredCache.has(key)) {
+      ignoredCache.set(key, { key, cachedAt: nowMs, callStartedAt: itemStartMs || nowMs });
       cacheChanged = true;
     }
   }
   if (cacheChanged) {
-    await saveIgnoredKeys(params.userId, ignoredCache);
+    await saveIgnoredEntries(params.userId, ignoredCache);
   }
 
   return {

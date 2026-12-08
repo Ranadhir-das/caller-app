@@ -636,18 +636,19 @@ class RecordingSyncModule : Module() {
           merged.sortByDescending { (it["lastModified"] as? Double) ?: 0.0 }
           val trimmed = if (merged.size > limit) merged.subList(0, limit) else merged
 
-          // Probe duration for top file:// candidates lacking durationMs
+          // Probe duration for top candidates lacking durationMs (or having 0ms from MediaStore)
           var probed = 0
           for (item in trimmed) {
-            if (probed >= 20) break
-            if (item["durationMs"] != null) continue
+            if (probed >= 60) break
+            val existingDur = (item["durationMs"] as? Double) ?: 0.0
+            if (existingDur > 0.0) continue
             val uriStr = item["uri"] as? String ?: continue
             val dur = if (uriStr.startsWith("file://")) {
               extractDurationMsFromFile(Uri.parse(uriStr).path ?: uriStr.removePrefix("file://"))
             } else {
               extractDurationMs(context, Uri.parse(uriStr))
             }
-            if (dur != null && dur >= 0L) {
+            if (dur != null && dur > 0L) {
               item["durationMs"] = dur.toDouble()
             }
             probed++

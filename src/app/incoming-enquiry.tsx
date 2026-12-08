@@ -23,6 +23,7 @@ import { useLeads } from '@/context/LeadContext';
 import { apiRequest, ApiError } from '@/services/api';
 import { COURSES, validCourse, validYear } from '@/services/courses';
 import { newCallId } from '@/services/callDrafts';
+import { clearIgnoredIncomingPhone } from '@/services/incomingCallSync';
 
 const ENQUIRY_SOURCES = [
   'Incoming Call',
@@ -196,6 +197,9 @@ export default function IncomingEnquiryScreen() {
       });
 
       // Update lead context & call history
+      if (user) {
+        void clearIgnoredIncomingPhone(user.id, cleanPhone).catch(() => {});
+      }
       try {
         await refresh();
         if (response.id) {

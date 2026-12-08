@@ -36,6 +36,7 @@ import { useLeads } from '@/context/LeadContext';
 import { apiDownloadFile } from '@/services/api';
 import { allowsContact, COURSES, validCourse, validYear } from '@/services/courses';
 import {
+  findLocalRecordingForCallWindow,
   findLocalRecordingForEnquiry,
   formatAudioTimeMs,
   formatEnquiryDuration,
@@ -46,7 +47,10 @@ import {
   updateEnquiryStatus,
   uploadStagedEnquiryRecording,
   type EnquiryCallDetail,
+  type EnquiryTimelineItem,
 } from '@/services/enquiryCalls';
+import { clearIgnoredIncomingPhone } from '@/services/incomingCallSync';
+import { attachManualRecordingToCall } from '@/services/recordingSyncEngine';
 import { safeDeleteStagedRecording } from '@/services/recordingUploads';
 
 const OUTCOME_OPTIONS = [
@@ -80,8 +84,17 @@ export default function EnquiryDetailsScreen() {
   const { colors } = useAppTheme();
   const { user, token } = useAuth();
   const { refresh: refreshLeads } = useLeads();
-  const params = useLocalSearchParams<{ id?: string; after_call?: string; callback_duration?: string }>();
+  const params = useLocalSearchParams<{
+    id?: string;
+    after_call?: string;
+    callback_duration?: string;
+    callback_call_id?: string;
+    callback_started_at?: string;
+    callback_ended_at?: string;
+    callback_event_id?: string;
+  }>();
   const enquiryId = Number(params.id || 0);
+  const activeCallbackCallId = params.callback_call_id ? Number(params.callback_call_id) : null;
 
   const [enquiry, setEnquiry] = useState<EnquiryCallDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -91,6 +104,8 @@ export default function EnquiryDetailsScreen() {
   const [localRecordingFile, setLocalRecordingFile] = useState<ScannedRecordingFile | null>(null);
   const [audioLoading, setAudioLoading] = useState(false);
   const [audioUploading, setAudioUploading] = useState(false);
+  const [playingTimelineKey, setPlayingTimelineKey] = useState<string | null>(null);
+  const [attachingCallId, setAttachingCallId] = useState<number | null>(null);
   const [audioState, setAudioState] = useState<AudioPlaybackState>({
     active: false,
     playing: false,
@@ -177,10 +192,116 @@ export default function EnquiryDetailsScreen() {
     const timer = setInterval(() => {
       const snap = getNativeAudioPlaybackState();
       setAudioState(snap);
+      if (snap.completed || !snap.active) {
+        setPlayingTimelineKey(null);
+      }
       if (snap.error) setAudioError(snap.error);
     }, 350);
     return () => clearInterval(timer);
   }, [audioState.active, audioState.playing]);
+
+  const handleTogglePlayTimelineEntry = useCallback(
+    async (entry: EnquiryTimelineItem) => {
+      if (!token || !entry.recording_url) return;
+      if (!isNativeAudioPlayerAvailable()) {
+        Alert.alert('Audio Player', 'Audio playback requires the updated Android build of Vaani.');
+        return;
+      }
+      const key = `${entry.kind}-${entry.id}`;
+      setAudioError(null);
+
+      if (playingTimelineKey === key && audioState.active) {
+        const next = audioState.playing ? await pauseNativeAudio() : await resumeNativeAudio();
+        setAudioState(next);
+        return;
+      }
+
+      setAudioLoading(true);
+      try {
+        const remoteUrl = resolveEnquiryRecordingUrl(entry.recording_url);
+        if (!remoteUrl) return;
+        try {
+          const next = await playNativeAudio(remoteUrl, `Token ${token}`);
+          setPlayingTimelineKey(key);
+          setAudioState(next);
+        } catch {
+          const FS = await import('expo-file-system/legacy');
+          const dest = `${FS.cacheDirectory}timeline-audio-${entry.kind.toLowerCase()}-${entry.id}.m4a`;
+          const apiPath =
+            entry.kind === 'CALL'
+              ? `/calls/${entry.id}/recording/`
+              : `/calls/enquiries/${entry.id}/recording/`;
+          await apiDownloadFile(apiPath, dest, token);
+          const next = await playNativeAudio(dest, null);
+          setPlayingTimelineKey(key);
+          setAudioState(next);
+        }
+      } catch (err) {
+        setAudioError(err instanceof Error ? err.message : 'Unable to play this call recording.');
+      } finally {
+        setAudioLoading(false);
+      }
+    },
+    [token, playingTimelineKey, audioState.active, audioState.playing]
+  );
+
+  const handleAttachCallbackRecording = useCallback(
+    async (entry: EnquiryTimelineItem, mode: 'scan' | 'pick') => {
+      if (!user || !token || !enquiry || entry.kind !== 'CALL') return;
+      setAttachingCallId(entry.id);
+      setAudioError(null);
+      try {
+        let picked: ScannedRecordingFile | null = null;
+        if (mode === 'scan') {
+          const startedMs = new Date(entry.started_at).getTime();
+          const endedIso = !isNaN(startedMs)
+            ? new Date(startedMs + Math.max(0, entry.duration_seconds || 0) * 1000).toISOString()
+            : entry.started_at;
+          picked = await findLocalRecordingForCallWindow(user.id, {
+            callId: entry.id,
+            phone: enquiry.phone_number,
+            leadName: enquiry.display_name,
+            cachedContactName: enquiry.caller_contact_name || undefined,
+            startedAt: entry.started_at,
+            endedAt: endedIso,
+            durationSeconds: entry.duration_seconds || 0,
+          });
+          if (!picked) {
+            Alert.alert(
+              'Recording Not Found Automatically',
+              'No matching audio file was found for this callback yet. Tap Attach to pick the file manually.'
+            );
+            return;
+          }
+        } else {
+          picked = await pickAudioFile().catch(() => null);
+          if (!picked) return;
+        }
+
+        await attachManualRecordingToCall({
+          userId: user.id,
+          token,
+          callId: entry.id,
+          phone: enquiry.phone_number,
+          leadName: enquiry.display_name,
+          startedAt: entry.started_at,
+          durationSeconds: entry.duration_seconds || 0,
+          contentUri: picked.uri,
+          displayName: picked.name,
+          size: picked.size,
+          lastModified: picked.lastModified,
+        });
+        await loadDetail();
+        void refreshLeads().catch(() => {});
+        Alert.alert('Recording Synced', 'Callback recording uploaded to CRM.');
+      } catch (err) {
+        Alert.alert('Upload Failed', err instanceof Error ? err.message : 'Could not attach callback recording.');
+      } finally {
+        setAttachingCallId(null);
+      }
+    },
+    [user, token, enquiry, loadDetail, refreshLeads]
+  );
 
   const hasPlayableAudio = Boolean(enquiry?.has_recording || localRecordingFile?.uri);
 
@@ -393,6 +514,7 @@ export default function EnquiryDetailsScreen() {
       }
 
       const willCreateLead = createLead || outcome === 'INTERESTED';
+      const parsedCbDur = params.callback_duration ? Number(params.callback_duration) : null;
       const res = await saveEnquiryOutcome(token, enquiry.id, {
         outcome,
         notes: notes.trim(),
@@ -402,9 +524,21 @@ export default function EnquiryDetailsScreen() {
         expected_admission_year: outcome === 'INTERESTED' ? Number(admissionYear) : null,
         callback_at: allowsContact(outcome) && callbackDate ? callbackDate.toISOString() : null,
         create_lead: willCreateLead,
+        ...(activeCallbackCallId && Number.isFinite(activeCallbackCallId) ? { call_id: activeCallbackCallId } : {}),
+        ...(!activeCallbackCallId && params.callback_started_at
+          ? {
+              callback_started_at: params.callback_started_at,
+              callback_ended_at: params.callback_ended_at || params.callback_started_at,
+              callback_duration_seconds: parsedCbDur !== null && Number.isFinite(parsedCbDur) ? Math.max(0, parsedCbDur) : 0,
+              callback_client_event_id: params.callback_event_id || null,
+            }
+          : {}),
         resolve_related_missed: true,
       });
 
+      if (user) {
+        void clearIgnoredIncomingPhone(user.id, enquiry.phone_number).catch(() => {});
+      }
       setEnquiry((prev) => (prev ? { ...prev, ...res.enquiry } : prev));
       void refreshLeads().catch(() => {});
       await loadDetail();
@@ -448,6 +582,12 @@ export default function EnquiryDetailsScreen() {
     handleUploadMatchedOrPickedAudio,
     refreshLeads,
     loadDetail,
+    user,
+    activeCallbackCallId,
+    params.callback_started_at,
+    params.callback_ended_at,
+    params.callback_duration,
+    params.callback_event_id,
   ]);
 
   const handleToggleIgnore = useCallback(async () => {
@@ -966,34 +1106,75 @@ export default function EnquiryDetailsScreen() {
         {/* 4. Call History Timeline for Same Number */}
         {enquiry.call_history_for_number && enquiry.call_history_for_number.length > 0 ? (
           <View style={styles.card}>
-            <Text style={styles.sectionTitle}>📋 Call History ({enquiry.phone_number})</Text>
-            {enquiry.call_history_for_number.map((entry) => (
-              <View
-                key={`${entry.kind}-${entry.id}`}
-                style={[styles.timelineRow, entry.is_current && styles.timelineRowCurrent]}
-              >
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.timelineTitle}>
-                    {entry.call_type === 'MISSED'
-                      ? '📵 Missed'
-                      : entry.call_type === 'RECEIVED' || entry.call_type === 'INBOUND'
-                      ? '↙ Incoming'
-                      : '↗ Outgoing'}{' '}
-                    {entry.is_current ? '(This Call)' : ''}
-                  </Text>
-                  <Text style={styles.timelineMeta}>
-                    {formatFullDateTime(entry.started_at)} · {entry.duration_display}
-                    {entry.outcome_display ? ` · ${entry.outcome_display}` : ''}
-                  </Text>
-                  {entry.notes ? (
-                    <Text style={styles.timelineNotes} numberOfLines={2}>
-                      {entry.notes}
+            <View style={styles.sectionHeadRow}>
+              <Text style={styles.sectionTitle}>📋 Call History ({enquiry.phone_number})</Text>
+              <Text style={styles.syncedTag}>
+                {enquiry.total_calls_count ?? enquiry.call_history_for_number.length} calls ·{' '}
+                {enquiry.connected_calls_count ?? 0} connected
+              </Text>
+            </View>
+            {enquiry.call_history_for_number.map((entry) => {
+              const rowKey = `${entry.kind}-${entry.id}`;
+              const isRowPlaying = playingTimelineKey === rowKey && audioState.active && audioState.playing;
+              const isAttaching = entry.kind === 'CALL' && attachingCallId === entry.id;
+              return (
+                <View
+                  key={rowKey}
+                  style={[styles.timelineRow, entry.is_current && styles.timelineRowCurrent]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.timelineTitle}>
+                      {entry.call_type === 'MISSED'
+                        ? '📵 Missed'
+                        : entry.call_type === 'RECEIVED' || entry.call_type === 'INBOUND'
+                        ? '↙ Incoming'
+                        : '↗ Outgoing Callback'}{' '}
+                      {entry.is_current ? '(This Call)' : ''}
                     </Text>
+                    <Text style={styles.timelineMeta}>
+                      {formatFullDateTime(entry.started_at)} · {entry.duration_display}
+                      {entry.outcome_display ? ` · ${entry.outcome_display}` : ''}
+                    </Text>
+                    {entry.notes ? (
+                      <Text style={styles.timelineNotes} numberOfLines={2}>
+                        {entry.notes}
+                      </Text>
+                    ) : null}
+                  </View>
+                  {entry.has_recording && entry.recording_url ? (
+                    <Pressable
+                      onPress={() => void handleTogglePlayTimelineEntry(entry)}
+                      style={styles.timelinePlayBtn}
+                      accessibilityRole="button"
+                      accessibilityLabel={isRowPlaying ? 'Pause call recording' : 'Play call recording'}
+                    >
+                      <Text style={styles.timelinePlayText}>{isRowPlaying ? '⏸' : '▶'} 🎙</Text>
+                    </Pressable>
+                  ) : entry.kind === 'CALL' && Platform.OS === 'android' ? (
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      <Pressable
+                        disabled={isAttaching}
+                        onPress={() => void handleAttachCallbackRecording(entry, 'scan')}
+                        style={styles.timelineMiniBtn}
+                      >
+                        {isAttaching ? (
+                          <ActivityIndicator size="small" color={colors.primary} />
+                        ) : (
+                          <Text style={styles.timelineMiniBtnText}>🔍 Find</Text>
+                        )}
+                      </Pressable>
+                      <Pressable
+                        disabled={isAttaching}
+                        onPress={() => void handleAttachCallbackRecording(entry, 'pick')}
+                        style={styles.timelineMiniBtn}
+                      >
+                        <Text style={styles.timelineMiniBtnText}>📎</Text>
+                      </Pressable>
+                    </View>
                   ) : null}
                 </View>
-                {entry.has_recording ? <Text style={styles.timelineAudioIcon}>🎙</Text> : null}
-              </View>
-            ))}
+              );
+            })}
           </View>
         ) : null}
       </KeyboardAwareContainer>
@@ -1289,6 +1470,26 @@ const createStyles = (colors: AppColors) =>
     timelineMeta: { fontSize: 11.5, color: colors.muted, marginTop: 2 },
     timelineNotes: { fontSize: 12, color: colors.secondary, marginTop: 4 },
     timelineAudioIcon: { fontSize: 16 },
+    timelinePlayBtn: {
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 999,
+      backgroundColor: colors.primary,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    timelinePlayText: { fontSize: 12, fontWeight: '800', color: colors.onPrimary },
+    timelineMiniBtn: {
+      paddingHorizontal: 8,
+      paddingVertical: 6,
+      borderRadius: 8,
+      backgroundColor: colors.surface,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    timelineMiniBtnText: { fontSize: 11.5, fontWeight: '700', color: colors.primary },
     mutedText: { fontSize: 13, color: colors.muted, lineHeight: 19 },
     errorText: { fontSize: 14, color: colors.danger, textAlign: 'center', fontWeight: '600' },
     primaryBtn: {
