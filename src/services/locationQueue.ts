@@ -5,7 +5,7 @@ export type EmployeeLocationPoint = {
   altitude: number | null; speed: number | null; heading: number | null; recorded_at: string;
   source?: 'expo-location'; platform?: 'android'; mocked?: boolean | null;
 };
-export type TrackingSession = { session_id: string; started_at: string; expires_at: string; userId: number; supports_location_diagnostics?:boolean };
+export type TrackingSession = { session_id: string; started_at: string; expires_at: string; userId: number; supports_location_diagnostics?:boolean; location_tracking_enabled?: boolean };
 export type LocationQueue = { session: TrackingSession; enabled: boolean; points: EmployeeLocationPoint[]; lastPoint: EmployeeLocationPoint | null; lastSyncedAt?: string; moving?: boolean };
 export const MAX_QUEUE_POINTS = 5000;
 export const MAX_QUEUE_AGE_MS = 2 * 24 * 60 * 60 * 1000;

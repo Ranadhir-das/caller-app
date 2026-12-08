@@ -85,6 +85,7 @@ export type LoggedInUser = {
   can_contact_via_message?: boolean;
   shift_workflow_enabled?: boolean;
   shift_geofence_enforced?: boolean;
+  location_tracking_enabled?: boolean;
 };
 
 export type LoginChallenge = {

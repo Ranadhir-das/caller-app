@@ -32,6 +32,7 @@ let serial: Promise<unknown> = Promise.resolve();
 let generation = 0, nextUploadAt = 0, nextBacklogAt = 0, failures = 0;
 let lastReportedState = '';
 let metadataSupported = false;
+let disabledByAdmin = false;
 let startup: {userId:number; generation:number; promise:Promise<void>} | null = null;
 // Older development binaries may not contain the newly installed native module.
 // Register synchronously at bundle scope when available, without breaking their login screen.
@@ -258,12 +259,34 @@ async function startSession(userId: number, prompt: boolean): Promise<void> {
       const remote = await request<Omit<TrackingSession, 'userId'>>('/mobile/location/status/', token);
       if (remote.session_id !== sessionId) { await stopEmployeeLocation(false); return; }
       session = { ...remote, userId };
+      if (remote.location_tracking_enabled === false) {
+        disabledByAdmin = true;
+        await exclusive(async () => {
+          if (attempt !== generation) return;
+          await stopNative();
+          const existing = await readQueue();
+          if (existing) {
+            await writeQueue({ ...existing, session, enabled: false });
+          }
+          lastReportedState = '';
+          diagnostic({ reason: 'PAUSED', sync: 'synced' });
+          report('stopped');
+        });
+        return;
+      }
     } catch (error) {
       if (error instanceof ApiError && [401,403].includes(error.status)) { await stopEmployeeLocation(false); return; }
       if (!previous || previous.session.session_id !== sessionId || previous.session.userId !== userId || Date.parse(previous.session.expires_at) <= Date.now()) { diagnostic({sync:'offline'}); return; }
+      if (previous.session.location_tracking_enabled === false) {
+        await stopNative();
+        report('stopped');
+        return;
+      }
       session = previous.session;
     }
-    const granted = await permissions(prompt);
+    const shouldPrompt = prompt || (disabledByAdmin && AppState.currentState === 'active');
+    disabledByAdmin = false;
+    const granted = await permissions(shouldPrompt);
     if (attempt !== generation) return;
     await exclusive(async () => {
       if (attempt !== generation) return;

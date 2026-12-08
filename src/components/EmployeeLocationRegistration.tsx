@@ -17,7 +17,9 @@ export function EmployeeLocationRegistration() {
       void stopEmployeeLocation(false);
       return;
     }
-    void startEmployeeLocation(user.id);
+    // Only prompt immediately when enabled for this employee; still sync status so mid-session
+    // admin enable/disable changes take effect automatically without requiring re-login.
+    void startEmployeeLocation(user.id, user.location_tracking_enabled !== false);
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') void startEmployeeLocation(user.id, false);
     });
