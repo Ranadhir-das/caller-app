@@ -71,6 +71,7 @@ export default function CounselorMoreScreen() {
         </Pressable>
 
         {([
+          ['Employee Quizzes', 'Assigned tests, AI exams & leaderboard', '/quizzes', 'award'],
           ['Work Activity & Sessions', 'Track work sessions, breaks and hours', '/activity', 'clock'],
           ['Employee workspace', 'Attendance, leave and daily work', '/employee', 'briefcase'],
           ['My Profile', 'Account details and profile photo', '/profile', 'user'],

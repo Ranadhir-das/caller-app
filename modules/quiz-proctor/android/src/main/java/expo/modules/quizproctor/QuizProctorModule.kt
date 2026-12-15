@@ -1,0 +1,42 @@
+package expo.modules.quizproctor
+
+import android.os.Handler
+import android.os.Looper
+import android.view.WindowManager
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+
+class QuizProctorModule : Module() {
+  private val mainHandler = Handler(Looper.getMainLooper())
+
+  override fun definition() = ModuleDefinition {
+    Name("QuizProctor")
+
+    AsyncFunction("setSecureFlag") { enabled: Boolean ->
+      mainHandler.post {
+        try {
+          val window = appContext.currentActivity?.window ?: return@post
+          if (enabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+          } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+          }
+        } catch (_: Exception) {
+        }
+      }
+      true
+    }
+
+    AsyncFunction("captureLatestSnapshot") {
+      QuizProctorCameraView.latestSnapshotBase64 ?: ""
+    }
+
+    View(QuizProctorCameraView::class) {
+      Events("onStatusChange", "onViolation", "onCameraError")
+
+      Prop("active") { view: QuizProctorCameraView, active: Boolean ->
+        view.setMonitoringActive(active)
+      }
+    }
+  }
+}

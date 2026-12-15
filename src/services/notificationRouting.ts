@@ -29,6 +29,12 @@ export function websiteLeadNotificationTarget(
   if (payload.type === 'NOTICE' && positiveId(payload.notice_id)) {
     return { pathname: '/notices' as const, params: { noticeId: String(payload.notice_id) } };
   }
+  if (payload.type === 'QUIZ_ASSIGNED') {
+    if (positiveId(payload.quiz_id)) {
+      return { pathname: '/quizzes/take' as const, params: { quizId: String(payload.quiz_id) } };
+    }
+    return { pathname: '/quizzes' as const, params: {} };
+  }
   if (
     payload.type === 'WORK_REPORT_REMINDER' ||
     (payload.type === 'ATTENDANCE_REMINDER' && payload.reminder_type === 'WORK_REPORT')

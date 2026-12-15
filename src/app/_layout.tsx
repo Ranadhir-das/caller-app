@@ -72,8 +72,11 @@ function AuthRedirect() {
       '/projects',
       '/projects/new',
       '/projects/details',
+      '/quizzes',
+      '/quizzes/take',
+      '/quizzes/result',
     ];
-    const isEmployeePath = employeeRoutes.includes(pathname) || pathname.startsWith('/projects');
+    const isEmployeePath = employeeRoutes.includes(pathname) || pathname.startsWith('/projects') || pathname.startsWith('/quizzes');
     const canCaller = isCallerCapable(user) && !user.needs_onboarding;
     const canCounselor = isCounselorCapable(user) && !user.needs_onboarding;
     const canAdmin = isAdminCapable(user) && !user.needs_onboarding;
@@ -153,6 +156,7 @@ function AppNavigator() {
         <Stack.Protected guard={!!user}>
           <Stack.Screen name="employee" />
           <Stack.Screen name="projects" />
+          <Stack.Screen name="quizzes" />
           <Stack.Screen name="profile" />
           <Stack.Screen name="settings" />
           <Stack.Screen name="chat" />
