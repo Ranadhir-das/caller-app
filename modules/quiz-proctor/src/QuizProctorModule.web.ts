@@ -18,6 +18,15 @@ export type ProctorViolationEvent = {
   snapshotBase64: string;
 };
 
+export type ProctorEvidenceEvent = {
+  eventType: 'FACE_MOVEMENT';
+  faceCount: number;
+  yaw: number;
+  pitch: number;
+  details: string;
+  snapshotBase64: string;
+};
+
 export type ProctorCameraErrorEvent = {
   code: string;
   message: string;
@@ -28,6 +37,7 @@ export type QuizProctorCameraViewProps = ViewProps & {
   retryNonce?: number;
   onStatusChange?: (event: { nativeEvent: ProctorStatusEvent }) => void;
   onViolation?: (event: { nativeEvent: ProctorViolationEvent }) => void;
+  onEvidenceSnapshot?: (event: { nativeEvent: ProctorEvidenceEvent }) => void;
   onCameraError?: (event: { nativeEvent: ProctorCameraErrorEvent }) => void;
 };
 
@@ -42,6 +52,12 @@ export function addProctorStatusListener(
 
 export function addProctorViolationListener(
   _listener: (event: ProctorViolationEvent) => void,
+): { remove: () => void } {
+  return { remove: () => {} };
+}
+
+export function addProctorEvidenceListener(
+  _listener: (event: ProctorEvidenceEvent) => void,
 ): { remove: () => void } {
   return { remove: () => {} };
 }

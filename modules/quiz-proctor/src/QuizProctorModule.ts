@@ -19,6 +19,15 @@ export type ProctorViolationEvent = {
   snapshotBase64: string;
 };
 
+export type ProctorEvidenceEvent = {
+  eventType: 'FACE_MOVEMENT';
+  faceCount: number;
+  yaw: number;
+  pitch: number;
+  details: string;
+  snapshotBase64: string;
+};
+
 export type ProctorCameraErrorEvent = {
   code: string;
   message: string;
@@ -29,12 +38,14 @@ export type QuizProctorCameraViewProps = ViewProps & {
   retryNonce?: number;
   onStatusChange?: (event: { nativeEvent: ProctorStatusEvent }) => void;
   onViolation?: (event: { nativeEvent: ProctorViolationEvent }) => void;
+  onEvidenceSnapshot?: (event: { nativeEvent: ProctorEvidenceEvent }) => void;
   onCameraError?: (event: { nativeEvent: ProctorCameraErrorEvent }) => void;
 };
 
 declare class QuizProctorNativeModule extends NativeModule<{
   onProctorStatus: (event: ProctorStatusEvent) => void;
   onProctorViolation: (event: ProctorViolationEvent) => void;
+  onProctorEvidence: (event: ProctorEvidenceEvent) => void;
   onProctorError: (event: ProctorCameraErrorEvent) => void;
 }> {
   setSecureFlag(enabled: boolean): Promise<boolean>;
@@ -70,6 +81,13 @@ export function addProctorViolationListener(
 ): { remove: () => void } {
   if (!nativeModule) return { remove: () => {} };
   return nativeModule.addListener('onProctorViolation', listener);
+}
+
+export function addProctorEvidenceListener(
+  listener: (event: ProctorEvidenceEvent) => void,
+): { remove: () => void } {
+  if (!nativeModule) return { remove: () => {} };
+  return nativeModule.addListener('onProctorEvidence', listener);
 }
 
 export function addProctorErrorListener(

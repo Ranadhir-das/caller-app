@@ -93,6 +93,7 @@ export type ProctorEventPayload = {
     | 'NO_FACE'
     | 'MULTIPLE_FACES'
     | 'LOOKING_AWAY'
+    | 'FACE_MOVEMENT'
     | 'CAMERA_COVERED'
     | 'APP_SWITCH'
     | 'CAMERA_DENIED';

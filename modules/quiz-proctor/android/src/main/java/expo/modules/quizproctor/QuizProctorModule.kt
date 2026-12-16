@@ -12,7 +12,7 @@ class QuizProctorModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("QuizProctor")
 
-    Events("onProctorStatus", "onProctorViolation", "onProctorError")
+    Events("onProctorStatus", "onProctorViolation", "onProctorEvidence", "onProctorError")
 
     OnCreate {
       QuizProctorCameraView.moduleEventCallback = { eventName, payload ->
@@ -47,7 +47,7 @@ class QuizProctorModule : Module() {
     }
 
     View(QuizProctorCameraView::class) {
-      Events("onStatusChange", "onViolation", "onCameraError")
+      Events("onStatusChange", "onViolation", "onEvidenceSnapshot", "onCameraError")
 
       Prop("active") { view: QuizProctorCameraView, active: Boolean ->
         view.setMonitoringActive(active)

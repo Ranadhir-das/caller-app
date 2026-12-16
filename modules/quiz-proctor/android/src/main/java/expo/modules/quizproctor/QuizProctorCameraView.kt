@@ -58,6 +58,7 @@ class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView
 
   private val onStatusChange by EventDispatcher()
   private val onViolation by EventDispatcher()
+  private val onEvidenceSnapshot by EventDispatcher()
   private val onCameraError by EventDispatcher()
 
   private val previewView: PreviewView = PreviewView(context).apply {
@@ -84,10 +85,18 @@ class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView
   private var lastAnalyzeMs: Long = 0L
   private var lastStatusEmitMs: Long = 0L
   private var lastViolationEmitMs: Long = 0L
+  private var lastEvidenceEmitMs: Long = 0L
   private var lastEmittedStatus: String = ""
   private var currentAnomalyType: String? = null
   private var anomalyStartedMs: Long = 0L
   private var mlKitErrorReported = false
+
+  // Previous face pose & position tracking for face-movement anti-cheat snapshots
+  private var hasPrevFace = false
+  private var prevYaw: Float = 0f
+  private var prevPitch: Float = 0f
+  private var prevCenterX: Float = 0.5f
+  private var prevCenterY: Float = 0.5f
 
   init {
     addView(previewView)
@@ -189,6 +198,20 @@ class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView
       }
       try {
         moduleEventCallback?.invoke("onProctorViolation", payload)
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  private fun emitEvidenceSnapshot(payload: Map<String, Any>) {
+    mainHandler.post {
+      try {
+        onEvidenceSnapshot(payload)
+      } catch (e: Exception) {
+        Log.w(TAG, "View onEvidenceSnapshot failed: ${e.message}")
+      }
+      try {
+        moduleEventCallback?.invoke("onProctorEvidence", payload)
       } catch (_: Exception) {
       }
     }
@@ -349,14 +372,23 @@ class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView
       return
     }
 
+    val frameWidth = maxOf(1, imageProxy.width)
+    val frameHeight = maxOf(1, imageProxy.height)
+
     faceDetector.process(inputImage)
       .addOnSuccessListener { faces ->
         val count = faces.size
         var yaw = 0f
         var pitch = 0f
-        if (count == 1) {
-          yaw = faces[0].headEulerAngleY
-          pitch = faces[0].headEulerAngleX
+        var centerX = 0.5f
+        var centerY = 0.5f
+        if (count >= 1) {
+          val primary = faces[0]
+          yaw = primary.headEulerAngleY
+          pitch = primary.headEulerAngleX
+          val box = primary.boundingBox
+          centerX = (box.exactCenterX() / frameWidth.toFloat()).coerceIn(0f, 1f)
+          centerY = (box.exactCenterY() / frameHeight.toFloat()).coerceIn(0f, 1f)
         }
 
         val frameStatus: String
@@ -367,28 +399,57 @@ class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView
           brightness < 28.0 || (contrast < 10.0 && brightness < 75.0) -> {
             frameStatus = "CAMERA_COVERED"
             detailMsg = "Front camera appears blocked or too dark (brightness=${brightness.toInt()}, contrast=${contrast.toInt()})"
-            requiredHoldMs = 2000L
+            requiredHoldMs = 1800L
           }
           count == 0 -> {
             frameStatus = "NO_FACE"
             detailMsg = "Employee face not visible in front camera"
-            requiredHoldMs = 2200L
+            requiredHoldMs = 2000L
           }
           count >= 2 -> {
             frameStatus = "MULTIPLE_FACES"
             detailMsg = "$count faces detected in camera frame"
-            requiredHoldMs = 1500L
+            requiredHoldMs = 1400L
           }
-          abs(yaw) > 24f || pitch < -20f || pitch > 24f -> {
+          abs(yaw) > 22f || pitch < -18f || pitch > 22f -> {
             frameStatus = "LOOKING_AWAY"
             detailMsg = "Head turned away from screen (yaw=${yaw.toInt()}°, pitch=${pitch.toInt()}°)"
-            requiredHoldMs = 2200L
+            requiredHoldMs = 2000L
           }
           else -> {
             frameStatus = "OK"
             detailMsg = ""
             requiredHoldMs = 0L
           }
+        }
+
+        // Detect subtle/moderate face movement or gaze shift even before formal violation threshold
+        var movementReason: String? = null
+        if (count == 1 && frameStatus == "OK") {
+          val deltaYaw = if (hasPrevFace) abs(yaw - prevYaw) else 0f
+          val deltaPitch = if (hasPrevFace) abs(pitch - prevPitch) else 0f
+          val deltaX = if (hasPrevFace) abs(centerX - prevCenterX) else 0f
+          val deltaY = if (hasPrevFace) abs(centerY - prevCenterY) else 0f
+
+          when {
+            abs(yaw) >= 14f || abs(pitch) >= 14f -> {
+              movementReason = "Head tilt / gaze shift detected (yaw=${yaw.toInt()}°, pitch=${pitch.toInt()}°)"
+            }
+            deltaYaw >= 11f || deltaPitch >= 11f -> {
+              movementReason = "Sudden head movement detected (Δyaw=${deltaYaw.toInt()}°, Δpitch=${deltaPitch.toInt()}°)"
+            }
+            deltaX >= 0.13f || deltaY >= 0.13f -> {
+              movementReason = "Sudden face position shift in camera frame"
+            }
+          }
+        }
+
+        if (count >= 1) {
+          hasPrevFace = true
+          prevYaw = yaw
+          prevPitch = pitch
+          prevCenterX = centerX
+          prevCenterY = centerY
         }
 
         val emitNow = System.currentTimeMillis()
@@ -407,15 +468,35 @@ class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView
         if (frameStatus == "OK") {
           currentAnomalyType = null
           anomalyStartedMs = 0L
+
+          // Capture frequent anti-cheating evidence snapshot on face/gaze movement (every >= 3.0s)
+          if (movementReason != null && (emitNow - lastEvidenceEmitMs) >= 3000L) {
+            lastEvidenceEmitMs = emitNow
+            val snap = jpegBytes?.let { Base64.encodeToString(it, Base64.NO_WRAP) } ?: (latestSnapshotBase64 ?: "")
+            if (snap.isNotEmpty()) {
+              emitEvidenceSnapshot(mapOf(
+                "eventType" to "FACE_MOVEMENT",
+                "faceCount" to count,
+                "yaw" to yaw.toDouble(),
+                "pitch" to pitch.toDouble(),
+                "details" to movementReason,
+                "snapshotBase64" to snap
+              ))
+            }
+          }
         } else {
           if (currentAnomalyType != frameStatus) {
             currentAnomalyType = frameStatus
             anomalyStartedMs = emitNow
-          } else if (
-            (emitNow - anomalyStartedMs) >= requiredHoldMs &&
-            (emitNow - lastViolationEmitMs) >= 8000L
-          ) {
+          }
+
+          val heldMs = emitNow - anomalyStartedMs
+          val firedFormalViolation =
+            heldMs >= requiredHoldMs && (emitNow - lastViolationEmitMs) >= 5000L
+
+          if (firedFormalViolation) {
             lastViolationEmitMs = emitNow
+            lastEvidenceEmitMs = emitNow
             currentAnomalyType = null
             anomalyStartedMs = 0L
             val snap = jpegBytes?.let { Base64.encodeToString(it, Base64.NO_WRAP) } ?: (latestSnapshotBase64 ?: "")
@@ -427,6 +508,20 @@ class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView
               "details" to detailMsg,
               "snapshotBase64" to snap
             ))
+          } else if (heldMs >= 500L && (emitNow - lastEvidenceEmitMs) >= 3000L) {
+            // Take extra anti-cheat burst snapshots whenever face is NOT OK (every 3s, without double-counting warnings)
+            lastEvidenceEmitMs = emitNow
+            val snap = jpegBytes?.let { Base64.encodeToString(it, Base64.NO_WRAP) } ?: (latestSnapshotBase64 ?: "")
+            if (snap.isNotEmpty()) {
+              emitEvidenceSnapshot(mapOf(
+                "eventType" to "FACE_MOVEMENT",
+                "faceCount" to count,
+                "yaw" to yaw.toDouble(),
+                "pitch" to pitch.toDouble(),
+                "details" to "$detailMsg (evidence snapshot)",
+                "snapshotBase64" to snap
+              ))
+            }
           }
         }
       }

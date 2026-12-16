@@ -31,12 +31,14 @@ import {
 import {
   QuizProctorCameraView,
   addProctorErrorListener,
+  addProctorEvidenceListener,
   addProctorStatusListener,
   addProctorViolationListener,
   captureLatestProctorSnapshot,
   isNativeProctorAvailable,
   setProctorSecureFlag,
   type ProctorCameraErrorEvent,
+  type ProctorEvidenceEvent,
   type ProctorStatusEvent,
   type ProctorViolationEvent,
 } from '../../../modules/quiz-proctor/src';
@@ -92,6 +94,8 @@ export default function QuizTakeScreen() {
   const baselineSentRef = useRef(false);
   const lastAppSwitchMsRef = useRef(0);
   const lastViolationKeyMsRef = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
+  const lastEvidenceMsRef = useRef(0);
+  const lastQuestionSnapMsRef = useRef(0);
 
   useEffect(() => {
     phaseRef.current = phase;
@@ -239,6 +243,7 @@ export default function QuizTakeScreen() {
         | 'NO_FACE'
         | 'MULTIPLE_FACES'
         | 'LOOKING_AWAY'
+        | 'FACE_MOVEMENT'
         | 'CAMERA_COVERED'
         | 'APP_SWITCH'
         | 'CAMERA_DENIED',
@@ -264,7 +269,7 @@ export default function QuizTakeScreen() {
         setWarningCount(res.warning_count);
         setIntegrityScore(res.integrity_score);
 
-        if (eventType !== 'BASELINE' && eventType !== 'CHECKPOINT') {
+        if (eventType !== 'BASELINE' && eventType !== 'CHECKPOINT' && eventType !== 'FACE_MOVEMENT') {
           try {
             Vibration.vibrate(220);
           } catch {
@@ -318,7 +323,7 @@ export default function QuizTakeScreen() {
     return () => sub.remove();
   }, [phase, proctoringOn, reportProctor]);
 
-  // 6. Periodic silent checkpoint snapshot (every 60s during camera-proctored quiz)
+  // 6. Periodic silent checkpoint snapshot (every 20s during camera-proctored quiz)
   useEffect(() => {
     if (phase !== 'active' || !proctoringOn) return;
     const interval = setInterval(async () => {
@@ -331,7 +336,7 @@ export default function QuizTakeScreen() {
           snapshotBase64: snap,
         });
       }
-    }, 60_000);
+    }, 20_000);
     return () => clearInterval(interval);
   }, [phase, proctoringOn, cameraStatus, reportProctor]);
 
@@ -404,12 +409,27 @@ export default function QuizTakeScreen() {
     syncQuestionProgress(questionId);
   };
 
-  // Navigate Back / Next / Jump
+  // Navigate Back / Next / Jump (also captures a checkpoint snapshot every >= 8s when proctoring is ON)
   const goToIndex = (targetIdx: number) => {
     const currQ = questions[currentIdx];
     if (currQ) syncQuestionProgress(currQ.id);
     if (targetIdx >= 0 && targetIdx < questions.length) {
       setCurrentIdx(targetIdx);
+      if (proctoringOnRef.current && !submittedRef.current) {
+        const now = Date.now();
+        if (now - lastQuestionSnapMsRef.current >= 8000) {
+          lastQuestionSnapMsRef.current = now;
+          void captureLatestProctorSnapshot().then(snap => {
+            if (snap) {
+              void reportProctor('CHECKPOINT', {
+                faceCount: cameraStatus === 'OK' ? 1 : 0,
+                details: `Question ${targetIdx + 1} transition capture`,
+                snapshotBase64: snap,
+              });
+            }
+          });
+        }
+      }
     }
   };
 
@@ -461,6 +481,26 @@ export default function QuizTakeScreen() {
     [reportProctor],
   );
 
+  const processProctorEvidence = useCallback(
+    (ev: ProctorEvidenceEvent) => {
+      if (!ev || !ev.snapshotBase64) return;
+      const now = Date.now();
+      // Deduplicate dual delivery & enforce >= 2.5s spacing between evidence uploads
+      if (now - lastEvidenceMsRef.current < 2500) {
+        return;
+      }
+      lastEvidenceMsRef.current = now;
+      void reportProctor('FACE_MOVEMENT', {
+        faceCount: ev.faceCount,
+        yaw: ev.yaw,
+        pitch: ev.pitch,
+        details: ev.details,
+        snapshotBase64: ev.snapshotBase64,
+      });
+    },
+    [reportProctor],
+  );
+
   const processProctorError = useCallback(
     (err: ProctorCameraErrorEvent) => {
       if (!err) return;
@@ -477,13 +517,15 @@ export default function QuizTakeScreen() {
     if (phase !== 'active' || !proctoringOn) return;
     const s1 = addProctorStatusListener(processProctorStatus);
     const s2 = addProctorViolationListener(processProctorViolation);
-    const s3 = addProctorErrorListener(processProctorError);
+    const s3 = addProctorEvidenceListener(processProctorEvidence);
+    const s4 = addProctorErrorListener(processProctorError);
     return () => {
       s1.remove();
       s2.remove();
       s3.remove();
+      s4.remove();
     };
-  }, [phase, proctoringOn, processProctorStatus, processProctorViolation, processProctorError]);
+  }, [phase, proctoringOn, processProctorStatus, processProctorViolation, processProctorEvidence, processProctorError]);
 
   const handleNativeStatus = useCallback(
     (event: { nativeEvent: ProctorStatusEvent }) => {
@@ -497,6 +539,13 @@ export default function QuizTakeScreen() {
       processProctorViolation(event.nativeEvent);
     },
     [processProctorViolation],
+  );
+
+  const handleNativeEvidence = useCallback(
+    (event: { nativeEvent: ProctorEvidenceEvent }) => {
+      processProctorEvidence(event.nativeEvent);
+    },
+    [processProctorEvidence],
   );
 
   const handleNativeCameraError = useCallback(
@@ -687,6 +736,7 @@ export default function QuizTakeScreen() {
                 style={StyleSheet.absoluteFill}
                 onStatusChange={handleNativeStatus}
                 onViolation={handleNativeViolation}
+                onEvidenceSnapshot={handleNativeEvidence}
                 onCameraError={handleNativeCameraError}
               />
               {cameraError ? (
