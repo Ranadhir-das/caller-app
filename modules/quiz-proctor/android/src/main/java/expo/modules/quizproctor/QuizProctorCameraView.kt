@@ -4,14 +4,11 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.ImageFormat
 import android.graphics.Matrix
-import android.graphics.Rect
-import android.graphics.YuvImage
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
+import android.util.Log
 import android.util.Size
 import android.view.ViewGroup
 import androidx.annotation.OptIn
@@ -20,6 +17,8 @@ import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
@@ -35,14 +34,27 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView(context, appContext) {
   companion object {
+    private const val TAG = "QuizProctorCam"
+
     @Volatile
     var latestSnapshotBase64: String? = null
+
+    @Volatile
+    var moduleEventCallback: ((eventName: String, payload: Map<String, Any>) -> Unit)? = null
   }
+
+  /**
+   * CRITICAL FOR REACT NATIVE FABRIC + CAMERAX PreviewView:
+   * ExpoView defaults `shouldUseAndroidLayout` to false, which causes React Native to ignore
+   * PreviewView's internal `requestLayout()` calls when its TextureView attaches. Without this,
+   * the TextureView remains 0x0 px (blank black box) and CameraX stalls waiting for a Surface.
+   */
+  override val shouldUseAndroidLayout: Boolean = true
 
   private val onStatusChange by EventDispatcher()
   private val onViolation by EventDispatcher()
@@ -59,35 +71,57 @@ class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView
   }
 
   private val mainHandler = Handler(Looper.getMainLooper())
-  private val analyzerExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+  private var analyzerExecutor: ExecutorService = Executors.newSingleThreadExecutor()
   private val isProcessingFrame = AtomicBoolean(false)
-  private val latestJpegBytes = AtomicReference<ByteArray?>(null)
   private var cameraProvider: ProcessCameraProvider? = null
   private var detector: FaceDetector? = null
   private var isActive = false
   private var isCameraBound = false
+  private var isBinding = false
+  private var retryCount = 0
 
-  // Temporal debouncing to eliminate false positives from brief glances/blinks
+  // Temporal debouncing to avoid false positives from brief blinks while catching real violations fast
   private var lastAnalyzeMs: Long = 0L
   private var lastStatusEmitMs: Long = 0L
   private var lastViolationEmitMs: Long = 0L
+  private var lastEmittedStatus: String = ""
   private var currentAnomalyType: String? = null
   private var anomalyStartedMs: Long = 0L
+  private var mlKitErrorReported = false
 
   init {
     addView(previewView)
+    initDetector()
+  }
+
+  private fun initDetector() {
+    if (detector != null) return
     val options = FaceDetectorOptions.Builder()
       .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
       .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_NONE)
       .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_NONE)
-      .setMinFaceSize(0.14f)
+      .setMinFaceSize(0.12f)
       .build()
     detector = FaceDetection.getClient(options)
+  }
+
+  override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+    super.onLayout(changed, l, t, r, b)
+    val w = r - l
+    val h = b - t
+    if (w > 0 && h > 0) {
+      previewView.measure(
+        MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
+        MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY)
+      )
+      previewView.layout(0, 0, w, h)
+    }
   }
 
   fun setMonitoringActive(active: Boolean) {
     if (isActive == active) return
     isActive = active
+    retryCount = 0
     mainHandler.post {
       if (isActive) {
         startCamera()
@@ -97,10 +131,24 @@ class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView
     }
   }
 
+  fun restartCamera() {
+    mainHandler.post {
+      stopCamera()
+      retryCount = 0
+      if (isActive) {
+        startCamera()
+      }
+    }
+  }
+
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
-    if (isActive && !isCameraBound) {
-      mainHandler.post { startCamera() }
+    if (analyzerExecutor.isShutdown) {
+      analyzerExecutor = Executors.newSingleThreadExecutor()
+    }
+    initDetector()
+    if (isActive && !isCameraBound && !isBinding) {
+      mainHandler.postDelayed({ startCamera() }, 120L)
     }
   }
 
@@ -118,68 +166,151 @@ class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView
     }
   }
 
+  private fun emitStatus(payload: Map<String, Any>) {
+    mainHandler.post {
+      try {
+        onStatusChange(payload)
+      } catch (e: Exception) {
+        Log.w(TAG, "View onStatusChange failed: ${e.message}")
+      }
+      try {
+        moduleEventCallback?.invoke("onProctorStatus", payload)
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  private fun emitViolation(payload: Map<String, Any>) {
+    mainHandler.post {
+      try {
+        onViolation(payload)
+      } catch (e: Exception) {
+        Log.w(TAG, "View onViolation failed: ${e.message}")
+      }
+      try {
+        moduleEventCallback?.invoke("onProctorViolation", payload)
+      } catch (_: Exception) {
+      }
+    }
+  }
+
+  private fun emitCameraError(code: String, message: String) {
+    Log.e(TAG, "Camera error [$code]: $message")
+    val payload = mapOf("code" to code, "message" to message)
+    mainHandler.post {
+      try {
+        onCameraError(payload)
+      } catch (_: Exception) {
+      }
+      try {
+        moduleEventCallback?.invoke("onProctorError", payload)
+      } catch (_: Exception) {
+      }
+    }
+  }
+
   private fun startCamera() {
-    if (!isActive || isCameraBound) return
-    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+    if (!isActive || isCameraBound || isBinding) return
+
+    val appCtx = context.applicationContext ?: context
+    val granted = ContextCompat.checkSelfPermission(appCtx, Manifest.permission.CAMERA) ==
       PackageManager.PERMISSION_GRANTED
     if (!granted) {
-      onCameraError(mapOf("code" to "PERMISSION_DENIED", "message" to "Camera permission is required for AI proctoring."))
+      emitCameraError("PERMISSION_DENIED", "Camera permission is required for AI proctoring.")
       return
     }
 
     val lifecycleOwner = (appContext.currentActivity as? LifecycleOwner)
     if (lifecycleOwner == null) {
-      onCameraError(mapOf("code" to "NO_LIFECYCLE", "message" to "Activity lifecycle unavailable."))
+      if (retryCount < 3) {
+        retryCount++
+        mainHandler.postDelayed({ startCamera() }, 350L)
+      } else {
+        emitCameraError("NO_LIFECYCLE", "Activity lifecycle unavailable.")
+      }
       return
     }
 
-    val providerFuture = ProcessCameraProvider.getInstance(context)
+    if (analyzerExecutor.isShutdown) {
+      analyzerExecutor = Executors.newSingleThreadExecutor()
+    }
+    initDetector()
+
+    // Ensure PreviewView has non-zero bounds laid out before binding SurfaceProvider
+    if (width > 0 && height > 0) {
+      measureAndLayout()
+    }
+
+    isBinding = true
+    val providerFuture = ProcessCameraProvider.getInstance(appCtx)
     providerFuture.addListener({
       try {
-        if (!isActive) return@addListener
+        if (!isActive) {
+          isBinding = false
+          return@addListener
+        }
         val provider = providerFuture.get()
         cameraProvider = provider
+
+        val selector = when {
+          provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) -> CameraSelector.DEFAULT_FRONT_CAMERA
+          provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA) -> CameraSelector.DEFAULT_BACK_CAMERA
+          else -> {
+            isBinding = false
+            emitCameraError("NO_CAMERA", "No camera available on this device.")
+            return@addListener
+          }
+        }
 
         val preview = Preview.Builder().build().also {
           it.surfaceProvider = previewView.surfaceProvider
         }
 
+        val resolutionSelector = ResolutionSelector.Builder()
+          .setResolutionStrategy(
+            ResolutionStrategy(
+              Size(640, 480),
+              ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+            )
+          )
+          .build()
+
         val analysis = ImageAnalysis.Builder()
-          .setTargetResolution(Size(480, 360))
+          .setResolutionSelector(resolutionSelector)
           .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+          .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
           .build()
 
         analysis.setAnalyzer(analyzerExecutor) { imageProxy ->
           analyzeFrame(imageProxy)
         }
 
-        val selector = if (provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) {
-          CameraSelector.DEFAULT_FRONT_CAMERA
-        } else {
-          CameraSelector.DEFAULT_BACK_CAMERA
-        }
-
         provider.unbindAll()
         provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+
         isCameraBound = true
-        onStatusChange(mapOf(
-          "status" to "INITIALIZING",
-          "faceCount" to -1,
-          "yaw" to 0.0,
-          "pitch" to 0.0,
-          "brightness" to 128.0
-        ))
+        isBinding = false
+        mlKitErrorReported = false
+
+        // Force Android layout pass so PreviewView's newly created TextureView immediately gets exact bounds
+        post { measureAndLayout() }
+        postDelayed({ measureAndLayout() }, 250L)
+
+        Log.i(TAG, "CameraX Preview + ML Kit ImageAnalysis bound successfully")
       } catch (e: Exception) {
         isCameraBound = false
-        onCameraError(mapOf("code" to "CAMERA_BIND_FAILED", "message" to (e.message ?: "Unable to open camera.")))
+        isBinding = false
+        emitCameraError("CAMERA_BIND_FAILED", e.message ?: "Unable to start front camera.")
       }
-    }, ContextCompat.getMainExecutor(context))
+    }, ContextCompat.getMainExecutor(appCtx))
   }
 
   private fun stopCamera() {
     isCameraBound = false
+    isBinding = false
     currentAnomalyType = null
     anomalyStartedMs = 0L
+    lastEmittedStatus = ""
     try {
       cameraProvider?.unbindAll()
     } catch (_: Exception) {
@@ -189,7 +320,7 @@ class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView
   @OptIn(ExperimentalGetImage::class)
   private fun analyzeFrame(imageProxy: ImageProxy) {
     val now = System.currentTimeMillis()
-    if (!isActive || (now - lastAnalyzeMs) < 850L || !isProcessingFrame.compareAndSet(false, true)) {
+    if (!isActive || (now - lastAnalyzeMs) < 600L || !isProcessingFrame.compareAndSet(false, true)) {
       imageProxy.close()
       return
     }
@@ -203,14 +334,21 @@ class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView
       return
     }
 
-    val brightness = computeAverageLuminance(imageProxy)
+    val (brightness, contrast) = computeLuminanceStats(imageProxy)
     val jpegBytes = imageProxyToCompressedJpeg(imageProxy)
     if (jpegBytes != null) {
-      latestJpegBytes.set(jpegBytes)
       latestSnapshotBase64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
     }
 
-    val inputImage = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+    val inputImage = try {
+      InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+    } catch (e: Exception) {
+      isProcessingFrame.set(false)
+      imageProxy.close()
+      emitCameraError("INPUT_IMAGE_ERROR", e.message ?: "Failed to read camera frame.")
+      return
+    }
+
     faceDetector.process(inputImage)
       .addOnSuccessListener { faces ->
         val count = faces.size
@@ -226,25 +364,25 @@ class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView
         val requiredHoldMs: Long
 
         when {
-          brightness < 20.0 -> {
+          brightness < 28.0 || (contrast < 10.0 && brightness < 75.0) -> {
             frameStatus = "CAMERA_COVERED"
-            detailMsg = "Front camera appears blocked or too dark (brightness ${brightness.toInt()})"
-            requiredHoldMs = 2600L
+            detailMsg = "Front camera appears blocked or too dark (brightness=${brightness.toInt()}, contrast=${contrast.toInt()})"
+            requiredHoldMs = 2000L
           }
           count == 0 -> {
             frameStatus = "NO_FACE"
             detailMsg = "Employee face not visible in front camera"
-            requiredHoldMs = 3000L
+            requiredHoldMs = 2200L
           }
           count >= 2 -> {
             frameStatus = "MULTIPLE_FACES"
             detailMsg = "$count faces detected in camera frame"
-            requiredHoldMs = 1800L
+            requiredHoldMs = 1500L
           }
-          abs(yaw) > 29f || pitch < -24f -> {
+          abs(yaw) > 24f || pitch < -20f || pitch > 24f -> {
             frameStatus = "LOOKING_AWAY"
             detailMsg = "Head turned away from screen (yaw=${yaw.toInt()}°, pitch=${pitch.toInt()}°)"
-            requiredHoldMs = 3000L
+            requiredHoldMs = 2200L
           }
           else -> {
             frameStatus = "OK"
@@ -254,9 +392,10 @@ class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView
         }
 
         val emitNow = System.currentTimeMillis()
-        if (emitNow - lastStatusEmitMs >= 900L) {
+        if (frameStatus != lastEmittedStatus || (emitNow - lastStatusEmitMs) >= 750L) {
+          lastEmittedStatus = frameStatus
           lastStatusEmitMs = emitNow
-          onStatusChange(mapOf(
+          emitStatus(mapOf(
             "status" to frameStatus,
             "faceCount" to count,
             "yaw" to yaw.toDouble(),
@@ -274,13 +413,13 @@ class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView
             anomalyStartedMs = emitNow
           } else if (
             (emitNow - anomalyStartedMs) >= requiredHoldMs &&
-            (emitNow - lastViolationEmitMs) >= 10000L
+            (emitNow - lastViolationEmitMs) >= 8000L
           ) {
             lastViolationEmitMs = emitNow
             currentAnomalyType = null
             anomalyStartedMs = 0L
             val snap = jpegBytes?.let { Base64.encodeToString(it, Base64.NO_WRAP) } ?: (latestSnapshotBase64 ?: "")
-            onViolation(mapOf(
+            emitViolation(mapOf(
               "eventType" to frameStatus,
               "faceCount" to count,
               "yaw" to yaw.toDouble(),
@@ -291,8 +430,12 @@ class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView
           }
         }
       }
-      .addOnFailureListener {
-        // Ignore transient ML Kit frame errors and continue analyzing next frame
+      .addOnFailureListener { exc ->
+        Log.e(TAG, "ML Kit face detection failed", exc)
+        if (!mlKitErrorReported) {
+          mlKitErrorReported = true
+          emitCameraError("MLKIT_ERROR", exc.message ?: "AI face detector failed on frame.")
+        }
       }
       .addOnCompleteListener {
         isProcessingFrame.set(false)
@@ -300,52 +443,38 @@ class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView
       }
   }
 
-  private fun computeAverageLuminance(imageProxy: ImageProxy): Double {
+  private fun computeLuminanceStats(imageProxy: ImageProxy): Pair<Double, Double> {
     return try {
       val plane = imageProxy.planes[0]
       val buf = plane.buffer.duplicate()
       buf.rewind()
       val total = buf.remaining()
-      if (total <= 0) return 128.0
+      if (total <= 0) return Pair(128.0, 40.0)
       val step = maxOf(1, total / 800)
-      var sum = 0L
-      var samples = 0L
+      var sum = 0.0
+      var sumSq = 0.0
+      var samples = 0
       var idx = 0
       while (idx < total) {
-        sum += (buf.get(idx).toInt() and 0xFF)
+        val v = (buf.get(idx).toInt() and 0xFF).toDouble()
+        sum += v
+        sumSq += v * v
         samples++
         idx += step
       }
-      if (samples > 0) sum.toDouble() / samples.toDouble() else 128.0
+      if (samples <= 0) return Pair(128.0, 40.0)
+      val mean = sum / samples
+      val variance = maxOf(0.0, (sumSq / samples) - (mean * mean))
+      Pair(mean, sqrt(variance))
     } catch (_: Exception) {
-      128.0
+      Pair(128.0, 40.0)
     }
   }
 
   private fun imageProxyToCompressedJpeg(imageProxy: ImageProxy): ByteArray? {
     return try {
-      val yBuffer = imageProxy.planes[0].buffer.duplicate()
-      val uBuffer = imageProxy.planes[1].buffer.duplicate()
-      val vBuffer = imageProxy.planes[2].buffer.duplicate()
-      yBuffer.rewind()
-      uBuffer.rewind()
-      vBuffer.rewind()
-
-      val ySize = yBuffer.remaining()
-      val uSize = uBuffer.remaining()
-      val vSize = vBuffer.remaining()
-      val nv21 = ByteArray(ySize + uSize + vSize)
-
-      yBuffer.get(nv21, 0, ySize)
-      vBuffer.get(nv21, ySize, vSize)
-      uBuffer.get(nv21, ySize + vSize, uSize)
-
-      val yuvImage = YuvImage(nv21, ImageFormat.NV21, imageProxy.width, imageProxy.height, null)
-      val rawOut = ByteArrayOutputStream()
-      yuvImage.compressToJpeg(Rect(0, 0, imageProxy.width, imageProxy.height), 72, rawOut)
-      val rawBytes = rawOut.toByteArray()
-
-      var bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return rawBytes
+      // CameraX 1.4.2 built-in toBitmap() properly respects OEM rowStride & pixelStride
+      var bmp = imageProxy.toBitmap()
       val rot = imageProxy.imageInfo.rotationDegrees
       val maxDim = 360f
       val scale = minOf(1f, maxDim / maxOf(bmp.width, bmp.height).toFloat())
@@ -362,10 +491,10 @@ class QuizProctorCameraView(context: Context, appContext: AppContext) : ExpoView
         }
       }
 
-      val finalOut = ByteArrayOutputStream()
-      bmp.compress(Bitmap.CompressFormat.JPEG, 68, finalOut)
+      val out = ByteArrayOutputStream()
+      bmp.compress(Bitmap.CompressFormat.JPEG, 68, out)
       bmp.recycle()
-      finalOut.toByteArray()
+      out.toByteArray()
     } catch (_: Exception) {
       null
     }

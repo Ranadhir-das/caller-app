@@ -12,6 +12,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  Vibration,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -29,9 +30,13 @@ import {
 } from '@/services/quizzes';
 import {
   QuizProctorCameraView,
+  addProctorErrorListener,
+  addProctorStatusListener,
+  addProctorViolationListener,
   captureLatestProctorSnapshot,
   isNativeProctorAvailable,
   setProctorSecureFlag,
+  type ProctorCameraErrorEvent,
   type ProctorStatusEvent,
   type ProctorViolationEvent,
 } from '../../../modules/quiz-proctor/src';
@@ -70,6 +75,8 @@ export default function QuizTakeScreen() {
   const [warningCount, setWarningCount] = useState(0);
   const [integrityScore, setIntegrityScore] = useState(100);
   const [cameraStatus, setCameraStatus] = useState<ProctorStatusEvent['status']>('INITIALIZING');
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraRetryNonce, setCameraRetryNonce] = useState(0);
   const [warningBanner, setWarningBanner] = useState<string | null>(null);
   const [showReviewModal, setShowReviewModal] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -84,6 +91,7 @@ export default function QuizTakeScreen() {
   const proctoringOnRef = useRef(false);
   const baselineSentRef = useRef(false);
   const lastAppSwitchMsRef = useRef(0);
+  const lastViolationKeyMsRef = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
 
   useEffect(() => {
     phaseRef.current = phase;
@@ -257,6 +265,11 @@ export default function QuizTakeScreen() {
         setIntegrityScore(res.integrity_score);
 
         if (eventType !== 'BASELINE' && eventType !== 'CHECKPOINT') {
+          try {
+            Vibration.vibrate(220);
+          } catch {
+            // Ignore devices without vibrator
+          }
           const msg = VIOLATION_LABELS[eventType] || 'Proctoring warning detected.';
           const warnInfo =
             res.max_warnings > 0
@@ -265,7 +278,7 @@ export default function QuizTakeScreen() {
           setWarningBanner(warnInfo);
           setTimeout(() => {
             setWarningBanner(curr => (curr === warnInfo ? null : curr));
-          }, 5500);
+          }, 6000);
         }
 
         if (res.should_auto_submit && !submittedRef.current) {
@@ -400,10 +413,11 @@ export default function QuizTakeScreen() {
     }
   };
 
-  // Native AI Camera callbacks
-  const handleNativeStatus = useCallback(
-    (event: { nativeEvent: ProctorStatusEvent }) => {
-      const st = event.nativeEvent;
+  // Native AI Camera callbacks (shared by both Fabric View events and NativeModule fallback events)
+  const processProctorStatus = useCallback(
+    (st: ProctorStatusEvent) => {
+      if (!st || !st.status) return;
+      setCameraError(null);
       setCameraStatus(st.status);
       if (!baselineSentRef.current && st.status === 'OK') {
         baselineSentRef.current = true;
@@ -424,9 +438,18 @@ export default function QuizTakeScreen() {
     [reportProctor],
   );
 
-  const handleNativeViolation = useCallback(
-    (event: { nativeEvent: ProctorViolationEvent }) => {
-      const v = event.nativeEvent;
+  const processProctorViolation = useCallback(
+    (v: ProctorViolationEvent) => {
+      if (!v || !v.eventType) return;
+      const now = Date.now();
+      // Deduplicate when both ExpoView EventDispatcher and NativeModule EventEmitter deliver the same event
+      if (
+        lastViolationKeyMsRef.current.key === v.eventType &&
+        now - lastViolationKeyMsRef.current.ts < 2500
+      ) {
+        return;
+      }
+      lastViolationKeyMsRef.current = { key: v.eventType, ts: now };
       void reportProctor(v.eventType, {
         faceCount: v.faceCount,
         yaw: v.yaw,
@@ -438,14 +461,49 @@ export default function QuizTakeScreen() {
     [reportProctor],
   );
 
-  const handleNativeCameraError = useCallback(
-    (event: { nativeEvent: { code: string; message: string } }) => {
-      const err = event.nativeEvent;
+  const processProctorError = useCallback(
+    (err: ProctorCameraErrorEvent) => {
+      if (!err) return;
+      setCameraError(err.message || 'Camera failed to start.');
       if (err.code === 'PERMISSION_DENIED') {
         void reportProctor('CAMERA_DENIED', { details: err.message });
       }
     },
     [reportProctor],
+  );
+
+  // Module-level event listeners guarantee event delivery on all Android Fabric builds
+  useEffect(() => {
+    if (phase !== 'active' || !proctoringOn) return;
+    const s1 = addProctorStatusListener(processProctorStatus);
+    const s2 = addProctorViolationListener(processProctorViolation);
+    const s3 = addProctorErrorListener(processProctorError);
+    return () => {
+      s1.remove();
+      s2.remove();
+      s3.remove();
+    };
+  }, [phase, proctoringOn, processProctorStatus, processProctorViolation, processProctorError]);
+
+  const handleNativeStatus = useCallback(
+    (event: { nativeEvent: ProctorStatusEvent }) => {
+      processProctorStatus(event.nativeEvent);
+    },
+    [processProctorStatus],
+  );
+
+  const handleNativeViolation = useCallback(
+    (event: { nativeEvent: ProctorViolationEvent }) => {
+      processProctorViolation(event.nativeEvent);
+    },
+    [processProctorViolation],
+  );
+
+  const handleNativeCameraError = useCallback(
+    (event: { nativeEvent: ProctorCameraErrorEvent }) => {
+      processProctorError(event.nativeEvent);
+    },
+    [processProctorError],
   );
 
   // ---------------- RENDER ----------------
@@ -622,16 +680,30 @@ export default function QuizTakeScreen() {
         {/* Floating Live Front-Camera AI Monitor PiP (ONLY when proctoringOn === true) */}
         {proctoringOn && QuizProctorCameraView && isNativeProctorAvailable ? (
           <View style={styles.pipWrap}>
-            <View style={[styles.pipCameraBox, { borderColor: camRingColor }]}>
+            <View style={[styles.pipCameraBox, { borderColor: cameraError ? '#EF4444' : camRingColor }]}>
               <QuizProctorCameraView
                 active={phase === 'active'}
+                retryNonce={cameraRetryNonce}
                 style={StyleSheet.absoluteFill}
                 onStatusChange={handleNativeStatus}
                 onViolation={handleNativeViolation}
                 onCameraError={handleNativeCameraError}
               />
-              <View style={[styles.pipStatusTag, { backgroundColor: camRingColor }]}>
-                <Text style={styles.pipStatusText}>{camStatusLabel}</Text>
+              {cameraError ? (
+                <Pressable
+                  style={styles.pipErrorOverlay}
+                  onPress={() => {
+                    setCameraError(null);
+                    setCameraStatus('INITIALIZING');
+                    setCameraRetryNonce(n => n + 1);
+                  }}
+                >
+                  <Text style={styles.pipErrorText}>Cam Error</Text>
+                  <Text style={styles.pipRetryText}>Tap Retry</Text>
+                </Pressable>
+              ) : null}
+              <View style={[styles.pipStatusTag, { backgroundColor: cameraError ? '#EF4444' : camRingColor }]}>
+                <Text style={styles.pipStatusText}>{cameraError ? 'Retry Cam' : camStatusLabel}</Text>
               </View>
             </View>
             {maxWarnings > 0 ? (
@@ -662,10 +734,27 @@ export default function QuizTakeScreen() {
         />
       </View>
 
-      {/* Live AI Warning Toast Banner */}
+      {/* Live AI Warning Toast Banner (confirmed violation) or Instant Live Focus Alert */}
       {warningBanner ? (
         <View style={styles.warningBanner}>
           <Text style={styles.warningBannerText}>⚠️ {warningBanner}</Text>
+        </View>
+      ) : proctoringOn && cameraError ? (
+        <Pressable
+          style={styles.cameraErrorBanner}
+          onPress={() => {
+            setCameraError(null);
+            setCameraStatus('INITIALIZING');
+            setCameraRetryNonce(n => n + 1);
+          }}
+        >
+          <Text style={styles.warningBannerText}>📷 {cameraError} — Tap to Retry Camera</Text>
+        </Pressable>
+      ) : proctoringOn && cameraStatus !== 'OK' && cameraStatus !== 'INITIALIZING' ? (
+        <View style={styles.liveAlertBanner}>
+          <Text style={styles.liveAlertText}>
+            👁️ AI Monitor: {VIOLATION_LABELS[cameraStatus] || 'Please stay centered in front camera.'}
+          </Text>
         </View>
       ) : null}
 
@@ -961,31 +1050,56 @@ const createStyles = (colors: AppColors) =>
     },
     pipWrap: { alignItems: 'center', gap: 3 },
     pipCameraBox: {
-      width: 78,
-      height: 92,
+      width: 90,
+      height: 112,
       borderRadius: 14,
       borderWidth: 2.5,
       overflow: 'hidden',
-      backgroundColor: '#000',
+      backgroundColor: '#0B1020',
     },
+    pipErrorOverlay: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      backgroundColor: 'rgba(15, 23, 42, 0.88)',
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingBottom: 16,
+      gap: 2,
+    },
+    pipErrorText: { color: '#FCA5A5', fontSize: 10, fontWeight: '800' },
+    pipRetryText: { color: '#FFFFFF', fontSize: 10, fontWeight: '700', textDecorationLine: 'underline' },
     pipStatusTag: {
       position: 'absolute',
       bottom: 0,
       left: 0,
       right: 0,
-      paddingVertical: 2,
+      paddingVertical: 3,
       alignItems: 'center',
     },
-    pipStatusText: { color: '#FFFFFF', fontSize: 9, fontWeight: '800' },
-    pipWarnText: { color: colors.muted, fontSize: 10, fontWeight: '800' },
+    pipStatusText: { color: '#FFFFFF', fontSize: 9.5, fontWeight: '800' },
+    pipWarnText: { color: colors.muted, fontSize: 10.5, fontWeight: '800' },
     progressTrack: { height: 4, backgroundColor: colors.surfaceMuted },
     progressFill: { height: '100%', backgroundColor: colors.accent },
     warningBanner: {
-      backgroundColor: '#EF4444',
+      backgroundColor: '#DC2626',
       paddingHorizontal: 14,
       paddingVertical: 10,
     },
-    warningBannerText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700', textAlign: 'center' },
+    cameraErrorBanner: {
+      backgroundColor: '#B91C1C',
+      paddingHorizontal: 14,
+      paddingVertical: 10,
+    },
+    liveAlertBanner: {
+      backgroundColor: '#D97706',
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+    },
+    liveAlertText: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '800', textAlign: 'center' },
+    warningBannerText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800', textAlign: 'center' },
     navStrip: { maxHeight: 52, flexGrow: 0, borderBottomWidth: 1, borderBottomColor: colors.border },
     navStripContent: { paddingHorizontal: 14, paddingVertical: 9, gap: 8, alignItems: 'center' },
     navDot: {

@@ -12,6 +12,21 @@ class QuizProctorModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("QuizProctor")
 
+    Events("onProctorStatus", "onProctorViolation", "onProctorError")
+
+    OnCreate {
+      QuizProctorCameraView.moduleEventCallback = { eventName, payload ->
+        try {
+          sendEvent(eventName, payload)
+        } catch (_: Exception) {
+        }
+      }
+    }
+
+    OnDestroy {
+      QuizProctorCameraView.moduleEventCallback = null
+    }
+
     AsyncFunction("setSecureFlag") { enabled: Boolean ->
       mainHandler.post {
         try {
@@ -36,6 +51,12 @@ class QuizProctorModule : Module() {
 
       Prop("active") { view: QuizProctorCameraView, active: Boolean ->
         view.setMonitoringActive(active)
+      }
+
+      Prop("retryNonce") { view: QuizProctorCameraView, nonce: Int ->
+        if (nonce > 0) {
+          view.restartCamera()
+        }
       }
     }
   }

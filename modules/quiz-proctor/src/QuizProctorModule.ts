@@ -26,12 +26,17 @@ export type ProctorCameraErrorEvent = {
 
 export type QuizProctorCameraViewProps = ViewProps & {
   active: boolean;
+  retryNonce?: number;
   onStatusChange?: (event: { nativeEvent: ProctorStatusEvent }) => void;
   onViolation?: (event: { nativeEvent: ProctorViolationEvent }) => void;
   onCameraError?: (event: { nativeEvent: ProctorCameraErrorEvent }) => void;
 };
 
-declare class QuizProctorNativeModule extends NativeModule {
+declare class QuizProctorNativeModule extends NativeModule<{
+  onProctorStatus: (event: ProctorStatusEvent) => void;
+  onProctorViolation: (event: ProctorViolationEvent) => void;
+  onProctorError: (event: ProctorCameraErrorEvent) => void;
+}> {
   setSecureFlag(enabled: boolean): Promise<boolean>;
   captureLatestSnapshot(): Promise<string>;
 }
@@ -52,6 +57,27 @@ if (Platform.OS === 'android') {
 export const isNativeProctorAvailable = Boolean(nativeModule && NativeCameraView);
 
 export const QuizProctorCameraView = NativeCameraView;
+
+export function addProctorStatusListener(
+  listener: (event: ProctorStatusEvent) => void,
+): { remove: () => void } {
+  if (!nativeModule) return { remove: () => {} };
+  return nativeModule.addListener('onProctorStatus', listener);
+}
+
+export function addProctorViolationListener(
+  listener: (event: ProctorViolationEvent) => void,
+): { remove: () => void } {
+  if (!nativeModule) return { remove: () => {} };
+  return nativeModule.addListener('onProctorViolation', listener);
+}
+
+export function addProctorErrorListener(
+  listener: (event: ProctorCameraErrorEvent) => void,
+): { remove: () => void } {
+  if (!nativeModule) return { remove: () => {} };
+  return nativeModule.addListener('onProctorError', listener);
+}
 
 export async function setProctorSecureFlag(enabled: boolean): Promise<void> {
   if (!nativeModule) return;

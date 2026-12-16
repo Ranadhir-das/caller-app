@@ -25,6 +25,7 @@ export type ProctorCameraErrorEvent = {
 
 export type QuizProctorCameraViewProps = ViewProps & {
   active: boolean;
+  retryNonce?: number;
   onStatusChange?: (event: { nativeEvent: ProctorStatusEvent }) => void;
   onViolation?: (event: { nativeEvent: ProctorViolationEvent }) => void;
   onCameraError?: (event: { nativeEvent: ProctorCameraErrorEvent }) => void;
@@ -32,6 +33,24 @@ export type QuizProctorCameraViewProps = ViewProps & {
 
 export const isNativeProctorAvailable = false;
 export const QuizProctorCameraView: React.ComponentType<QuizProctorCameraViewProps> | null = null;
+
+export function addProctorStatusListener(
+  _listener: (event: ProctorStatusEvent) => void,
+): { remove: () => void } {
+  return { remove: () => {} };
+}
+
+export function addProctorViolationListener(
+  _listener: (event: ProctorViolationEvent) => void,
+): { remove: () => void } {
+  return { remove: () => {} };
+}
+
+export function addProctorErrorListener(
+  _listener: (event: ProctorCameraErrorEvent) => void,
+): { remove: () => void } {
+  return { remove: () => {} };
+}
 
 export async function setProctorSecureFlag(_enabled: boolean): Promise<void> {}
 export async function captureLatestProctorSnapshot(): Promise<string> {
