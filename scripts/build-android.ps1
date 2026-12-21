@@ -77,7 +77,7 @@ try {
 "@
             $gradleContent = $gradleContent -replace '(?s)        debug \{\s*storeFile file\(''debug\.keystore''\)\s*storePassword ''android''\s*keyAlias ''androiddebugkey''\s*keyPassword ''android''\s*\}', $releaseSigningBlock
             $gradleContent = $gradleContent -replace '(?s)(release \{\s*(?://[^\r\n]*\r?\n\s*)*)signingConfig signingConfigs\.debug', '$1signingConfig signingConfigs.release'
-            Set-Content -LiteralPath $buildGradle -Value $gradleContent -Encoding UTF8
+            [System.IO.File]::WriteAllText($buildGradle, $gradleContent, (New-Object System.Text.UTF8Encoding($false)))
         }
     }
 
