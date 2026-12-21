@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import * as FS from 'expo-file-system/legacy';
-import { API_BASE_URL, apiAuthHeaders, apiDownloadFile } from './api';
+import { getApiBaseUrl, apiAuthHeaders, apiDownloadFile } from './api';
 import type { NoticeAttachment } from './notices';
 
 const inFlight = new Map<string, Promise<void>>();
@@ -14,7 +14,7 @@ function endpoint(noticeId: number, attachmentId: number) {
 
 // Never attach credentials to a file_url supplied by a notice or to a storage host.
 export function noticeAttachmentImageSource(noticeId: number, attachmentId: number, token: string) {
-  return { uri: `${API_BASE_URL}${endpoint(noticeId, attachmentId)}`, headers: apiAuthHeaders(token) };
+  return { uri: `${getApiBaseUrl()}${endpoint(noticeId, attachmentId)}`, headers: apiAuthHeaders(token) };
 }
 
 export function safeAttachmentFilename(name: string, mime: string) {

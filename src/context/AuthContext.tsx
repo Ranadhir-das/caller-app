@@ -8,6 +8,7 @@ import React, {
 import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { hydrateWorkspace } from "@/services/workspace";
 import {
     ensureIosFreshInstallKeychainHygiene,
     sessionHeartbeat,
@@ -94,13 +95,17 @@ export function AuthProvider({
       queue = queue.then(() => sessionHeartbeat(token, active)).catch(() => {});
     };
     send(AppState.currentState === 'active');
-    const timer = setInterval(() => { if (AppState.currentState === 'active') send(true); }, 30000);
+    // Widened from 30s to 60s + jitter to cut fleet-wide heartbeat load by ~50% while staying inside 90s online TTL.
+    const heartbeatIntervalMs = 55_000 + Math.floor(Math.random() * 10_000);
+    const timer = setInterval(() => { if (AppState.currentState === 'active') send(true); }, heartbeatIntervalMs);
     const subscription = AppState.addEventListener('change', state => send(state === 'active'));
     return () => { clearInterval(timer); subscription.remove(); };
   }, [token]);
 
   const restoreSession = async () => {
     try {
+      // Always restore the user's selected SaaS workspace BEFORE checking stored tokens.
+      await hydrateWorkspace();
       const hygiene = await ensureIosFreshInstallKeychainHygiene();
       if (!hygiene.clean) {
         console.warn("iOS Keychain hygiene check failed closed:", hygiene.reason);

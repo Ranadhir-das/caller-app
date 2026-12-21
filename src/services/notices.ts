@@ -27,8 +27,8 @@ export function resolveNoticeAttachmentUrl(fileUrl: string): string {
   if (fileUrl.startsWith("http://") || fileUrl.startsWith("https://")) {
     return fileUrl;
   }
-  const { API_BASE_URL } = require("./api");
-  const hostBase = API_BASE_URL.replace(/\/api\/v1$/, "");
+  const { getCrmBaseUrl } = require("./api");
+  const hostBase = getCrmBaseUrl();
   return `${hostBase}${fileUrl.startsWith("/") ? "" : "/"}${fileUrl}`;
 }
 

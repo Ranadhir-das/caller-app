@@ -4,12 +4,15 @@ import { Alert, AppState, Platform } from 'react-native';
 import { ApiError, apiRequest } from './api';
 import { getStoredSessionId, getStoredToken } from './auth';
 import { acknowledgeLocations, queueLocations, type LocationQueue, type TrackingSession } from './locationQueue';
+import { getActiveWorkspaceSlug } from './workspace';
 
 export const MOVING_LOCATION_TASK = 'vaani-employee-location-moving-v1';
 export const STATIONARY_LOCATION_TASK = 'vaani-employee-location-stationary-v1';
-const QUEUE_KEY = 'vaani_employee_location_queue_v1';
-const BACKLOG_KEY = 'vaani_employee_location_backlog_v1';
+const queueKey = () => `vaani_employee_location_queue_v2_${encodeURIComponent(getActiveWorkspaceSlug())}`;
+const backlogKey = () => `vaani_employee_location_backlog_v2_${encodeURIComponent(getActiveWorkspaceSlug())}`;
 const DISCLOSURE_KEY = 'vaani_location_disclosure_v1';
+const STATUS_CHECK_COOLDOWN_MS = 180_000; // Check admin toggle at most every 3 min instead of every 30s
+const BATCH_IDLE_FLUSH_MS = 90_000;       // Batch GPS uploads every 90s when caught up (cuts GPS RPS ~80%)
 const TASKS = [MOVING_LOCATION_TASK, STATIONARY_LOCATION_TASK];
 type Status = 'ready' | 'unavailable' | 'stopped' | 'unsupported';
 type Reason = '' | 'PERMISSION_DENIED' | 'GPS_UNAVAILABLE' | 'APP_ERROR' | 'PAUSED';
@@ -29,7 +32,7 @@ let powerCheckedAt=0, lowPower=false;
 let status: Status = 'stopped';
 const listeners = new Set<(value: Status) => void>();
 let serial: Promise<unknown> = Promise.resolve();
-let generation = 0, nextUploadAt = 0, nextBacklogAt = 0, failures = 0;
+let generation = 0, nextUploadAt = 0, nextBacklogAt = 0, nextStatusCheckAt = 0, failures = 0;
 let lastReportedState = '';
 let metadataSupported = false;
 let disabledByAdmin = false;
@@ -50,7 +53,7 @@ export function subscribeLocationStatus(listener: (value: Status) => void) {
   return () => { listeners.delete(listener); };
 }
 async function readQueue(): Promise<LocationQueue | null> {
-  const raw = await AsyncStorage.getItem(QUEUE_KEY);
+  const raw = await AsyncStorage.getItem(queueKey());
   if (!raw) return null;
   try {
     const data = JSON.parse(raw) as LocationQueue;
@@ -58,7 +61,7 @@ async function readQueue(): Promise<LocationQueue | null> {
     return data;
   } catch { return null; }
 }
-const writeQueue = (queue: LocationQueue) => AsyncStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
+const writeQueue = (queue: LocationQueue) => AsyncStorage.setItem(queueKey(), JSON.stringify(queue));
 async function request<T>(endpoint: string, token: string, body?: unknown): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
@@ -87,7 +90,7 @@ async function invalidate() {
 }
 async function readBacklog(): Promise<LocationQueue[]> {
   try {
-    const stored: LocationQueue[] = JSON.parse(await AsyncStorage.getItem(BACKLOG_KEY) || '[]');
+    const stored: LocationQueue[] = JSON.parse(await AsyncStorage.getItem(backlogKey()) || '[]');
     return boundBacklog(stored);
   } catch { return []; }
 }
@@ -103,7 +106,7 @@ function boundBacklog(stored:LocationQueue[]):LocationQueue[] {
 async function flushBacklog(userId:number, token:string, force=false) {
   if (!force && Date.now() < nextBacklogAt) return;
   const backlog = await readBacklog();
-  if (!backlog.length) { await AsyncStorage.removeItem(BACKLOG_KEY); return; }
+  if (!backlog.length) { await AsyncStorage.removeItem(backlogKey()); return; }
   const index = backlog.findIndex(item=>item.session.userId===userId);
   if (index < 0) return; // Never upload another employee's retained history.
   const before = backlog[index].points.length;
@@ -114,7 +117,7 @@ async function flushBacklog(userId:number, token:string, force=false) {
       await writeQueue({...current,lastSyncedAt:backlog[index].lastSyncedAt});
   }
   nextBacklogAt = Date.now() + (backlog[index].points.length < before ? 5000 : 60000);
-  await AsyncStorage.setItem(BACKLOG_KEY, JSON.stringify(backlog.filter(queue => queue.points.length)));
+  await AsyncStorage.setItem(backlogKey(), JSON.stringify(backlog.filter(queue => queue.points.length)));
 }
 async function setServerState(queue: LocationQueue, token: string, state: 'ACTIVE' | 'UNAVAILABLE' | 'STOPPED', reason:Reason='') {
   diagnostic({reason});
@@ -137,7 +140,7 @@ async function flush(queue: LocationQueue, token: string, force = false, persist
     queue.lastSyncedAt = new Date().toISOString();
     diagnostic({sync:queue.points.length?'pending':'synced', lastSyncedAt:queue.lastSyncedAt});
     if (persist) await writeQueue(queue);
-    failures = 0; nextUploadAt = Date.now() + (queue.points.length ? 5000 : 15000);
+    failures = 0; nextUploadAt = Date.now() + (queue.points.length ? 5000 : BATCH_IDLE_FLUSH_MS);
   } catch (error) {
     if (error instanceof ApiError && [401, 403].includes(error.status)) { await invalidate(); throw error; }
     if (error instanceof ApiError && error.status === 400) {
@@ -297,7 +300,7 @@ async function startSession(userId: number, prompt: boolean): Promise<void> {
         const retained = queueLocations(existing, []);
         if (retained.points.length && !backlog.some(item => item.session.session_id === retained.session.session_id)) backlog.push({...retained, enabled:false});
       }
-      await AsyncStorage.setItem(BACKLOG_KEY, JSON.stringify(boundBacklog(backlog)));
+      await AsyncStorage.setItem(backlogKey(), JSON.stringify(boundBacklog(backlog)));
       const queue: LocationQueue = existing?.session.session_id === sessionId && existing.session.userId === userId
         ? { ...existing, session, enabled:granted } : { session, enabled:granted, points:[], lastPoint:null };
       await writeQueue(queue);
@@ -352,13 +355,16 @@ export async function stopEmployeeLocation(flushPending = true, clearPending = f
     }
     // A failed logout flush retains disabled, bounded samples. They are uploaded
     // only after the same employee authenticates again; capture stops immediately.
-    if (clearPending && !queue?.points.length) await AsyncStorage.removeItem(QUEUE_KEY);
-    lastReportedState = ''; nextUploadAt = 0; nextBacklogAt = 0; failures = 0; report('stopped');
+    if (clearPending && !queue?.points.length) await AsyncStorage.removeItem(queueKey());
+    lastReportedState = ''; nextUploadAt = 0; nextBacklogAt = 0; nextStatusCheckAt = 0; failures = 0; report('stopped');
   }).catch(() => {});
 }
 
-/** Connectivity retries and expiry checks, not a GPS polling loop. */
+/** Connectivity retries and expiry checks, throttled to avoid 30s status polling storms. */
 export async function maintainEmployeeLocation(userId?:number) {
-  if (userId != null && AppState.currentState === 'active') await startEmployeeLocation(userId, false);
+  if (userId != null && AppState.currentState === 'active' && Date.now() >= nextStatusCheckAt) {
+    nextStatusCheckAt = Date.now() + STATUS_CHECK_COOLDOWN_MS;
+    await startEmployeeLocation(userId, false);
+  }
   await handleLocationUpdates([]);
 }

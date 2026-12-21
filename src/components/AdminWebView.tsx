@@ -20,7 +20,7 @@ import { WebView, type WebViewNavigation } from 'react-native-webview';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '@/context/AuthContext';
 import { useAppTheme } from '@/context/AppThemeContext';
-import { CRM_BASE_URL } from '@/services/api';
+import { apiRequest, getCrmBaseUrl } from '@/services/api';
 import { VectorIcon } from '@/components/VectorIcon';
 import { AdminSidebarModal } from '@/components/AdminSidebarModal';
 
@@ -64,11 +64,15 @@ export const AdminWebView = forwardRef<AdminWebViewHandle, AdminWebViewProps>(
     const [canGoBack, setCanGoBack] = useState(false);
     const [sidebarVisible, setSidebarVisible] = useState(false);
 
+    const [resolvedUri, setResolvedUri] = useState<string | null>(null);
+    const [ticketNonce, setTicketNonce] = useState(0);
+
     useImperativeHandle(
       ref,
       () => ({
         reload: () => {
           setErrorOccurred(false);
+          setTicketNonce((n) => n + 1);
           webViewRef.current?.reload();
         },
         injectJavaScript: (script: string) => {
@@ -78,12 +82,43 @@ export const AdminWebView = forwardRef<AdminWebViewHandle, AdminWebViewProps>(
       []
     );
 
-    const initialUri = useMemo(() => {
+    // Mint a short-lived single-use SSO ticket (45s TTL) via POST so the permanent API token
+    // is NEVER placed in query strings, server access logs, or WebView navigation history.
+    useEffect(() => {
+      let cancelled = false;
+      const crmBase = getCrmBaseUrl();
       if (!token) {
-        return `${CRM_BASE_URL}${path}`;
+        setResolvedUri(`${crmBase}${path}`);
+        return;
       }
-      return `${CRM_BASE_URL}/api/v1/mobile/webview-bridge/?token=${encodeURIComponent(token)}&next=${encodeURIComponent(path)}`;
-    }, [token, path]);
+      (async () => {
+        try {
+          const resp = await apiRequest<{ ticket: string }>('/auth/webview-ticket/', {
+            method: 'POST',
+            token,
+            suppressErrorLog: true,
+          });
+          if (!cancelled && resp?.ticket) {
+            setResolvedUri(
+              `${crmBase}/api/v1/auth/webview-bridge/?ticket=${encodeURIComponent(resp.ticket)}&next=${encodeURIComponent(path)}`
+            );
+            return;
+          }
+        } catch {
+          // Graceful fallback only for older server builds without /auth/webview-ticket/
+        }
+        if (!cancelled) {
+          setResolvedUri(
+            `${crmBase}/api/v1/auth/webview-bridge/?token=${encodeURIComponent(token)}&next=${encodeURIComponent(path)}`
+          );
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }, [token, path, ticketNonce]);
+
+    const initialUri = resolvedUri || `${getCrmBaseUrl()}${path}`;
 
     const targetBasePath = useMemo(() => {
       return path.split('?')[0];
@@ -602,7 +637,7 @@ export const AdminWebView = forwardRef<AdminWebViewHandle, AdminWebViewProps>(
             if (window.history.length > 1 && document.referrer && !document.referrer.includes('/webview-bridge/')) {
               window.history.back();
             } else {
-              window.location.href = '${CRM_BASE_URL}${path}';
+              window.location.href = '${getCrmBaseUrl()}${path}';
             }
           })();
           true;

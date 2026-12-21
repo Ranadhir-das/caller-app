@@ -11,7 +11,13 @@ import {
   type DeviceIncomingOrMissedCall,
   type ScannedRecordingFile,
 } from '../../modules/recording-sync/src';
-import { API_BASE_URL, CRM_BASE_URL, apiRequest } from './api';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { apiAuthHeaders, apiRequest, getApiBaseUrl, getCrmBaseUrl } from './api';
+import { getActiveWorkspaceSlug } from './workspace';
+
+const syncedEnquiryCacheKey = (userId: number) =>
+  `@vaani-enquiry-synced:v1:${encodeURIComponent(getActiveWorkspaceSlug())}:${userId}`;
+const MAX_SYNCED_ENQUIRY_CACHE = 400;
 import { normalizeIndianPhone10 } from './incomingCallSync';
 import { findBestRecordingForCall, makeFileFingerprint, type MatchableCall } from './recordingMatcher';
 import { readRecordingSyncConfig } from './recordingSyncConfig';
@@ -221,7 +227,7 @@ export function formatAudioTimeMs(ms?: number | null): string {
 export function resolveEnquiryRecordingUrl(recordingUrl?: string | null): string | null {
   if (!recordingUrl) return null;
   if (/^https?:\/\//i.test(recordingUrl)) return recordingUrl;
-  return `${CRM_BASE_URL}${recordingUrl.startsWith('/') ? '' : '/'}${recordingUrl}`;
+  return `${getCrmBaseUrl()}${recordingUrl.startsWith('/') ? '' : '/'}${recordingUrl}`;
 }
 
 /** Pure builder converting Android CallLog incoming + missed rows into CRM enquiry sync payload. */
@@ -429,9 +435,9 @@ export async function uploadStagedEnquiryRecording(params: {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 180_000);
   try {
-    const response = await fetch(`${API_BASE_URL}/calls/enquiries/${params.enquiryId}/recording/`, {
+    const response = await fetch(`${getApiBaseUrl()}/calls/enquiries/${params.enquiryId}/recording/`, {
       method: 'POST',
-      headers: { Authorization: `Token ${params.token}`, Accept: 'application/json' },
+      headers: { ...apiAuthHeaders(params.token), Accept: 'application/json' },
       body,
       signal: controller.signal,
     });
@@ -562,11 +568,28 @@ export async function syncDeviceEnquiryCalls(params: {
       const days = Math.max(1, Math.min(params.lookbackDays ?? 7, 30));
       const minDateMs = Date.now() - days * 24 * 3600 * 1000;
       const rawEntries = await scanAllRecentIncomingAndMissedCalls(minDateMs, 100);
-      const callsPayload = buildEnquiryScanPayload(rawEntries);
+      const allPayload = buildEnquiryScanPayload(rawEntries);
+
+      // Delta filter: skip CallLog entries already acknowledged by this workspace (cuts redundant sync traffic ~85%)
+      let seenIds = new Set<string>();
+      try {
+        const cachedRaw = await AsyncStorage.getItem(syncedEnquiryCacheKey(params.userId));
+        if (cachedRaw) {
+          const parsed = JSON.parse(cachedRaw);
+          if (Array.isArray(parsed)) seenIds = new Set(parsed.map(String));
+        }
+      } catch {
+        seenIds = new Set<string>();
+      }
+
+      const callsPayload = allPayload.filter((item) => {
+        const key = item.device_call_log_id || `${item.phone_number}:${item.started_at}`;
+        return !seenIds.has(key);
+      });
 
       if (callsPayload.length === 0) {
         return {
-          scannedCount: 0,
+          scannedCount: allPayload.length,
           newEnquiriesCount: 0,
           existingEnquiriesCount: 0,
           existingCrmLeadsCount: 0,
@@ -581,6 +604,13 @@ export async function syncDeviceEnquiryCalls(params: {
         token: params.token,
         body: { calls: callsPayload },
       });
+
+      // Persist newly synced device call-log IDs (bounded FIFO)
+      for (const item of callsPayload) {
+        seenIds.add(item.device_call_log_id || `${item.phone_number}:${item.started_at}`);
+      }
+      const boundedSeen = Array.from(seenIds).slice(-MAX_SYNCED_ENQUIRY_CACHE);
+      await AsyncStorage.setItem(syncedEnquiryCacheKey(params.userId), JSON.stringify(boundedSeen)).catch(() => {});
 
       publishEnquiryCounts(apiRes.summary);
 

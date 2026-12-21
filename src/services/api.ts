@@ -1,14 +1,20 @@
+import {
+  getActiveApiBaseUrl,
+  getActiveCrmBaseUrl,
+  getActiveWorkspaceSlug,
+} from './workspace';
+
+export const getApiBaseUrl = () => getActiveApiBaseUrl();
+export const getCrmBaseUrl = () => getActiveCrmBaseUrl();
+export const getAppDownloadUrl = () => `${getActiveCrmBaseUrl()}/app/`;
+
+// Backwards-compatible static defaults (prefer getApiBaseUrl() / getCrmBaseUrl() for dynamic multi-tenant calls)
 export const API_BASE_URL = (
-  process.env.EXPO_PUBLIC_API_BASE_URL || "https://vaaniapp.co.in/api/v1"
+  process.env.EXPO_PUBLIC_API_BASE_URL || "https://demo.vaaniapp.co.in/api/v1"
 ).replace(/\/+$/, "");
 
 export const CRM_BASE_URL = API_BASE_URL.replace(/\/api\/v1$/, "");
-
-// The CRM's own app-introduction/download page, on whatever host this build
-// points at - derived from API_BASE_URL rather than hardcoded, so a local dev
-// build links to the local dev server and a production build links to the
-// real domain.
-export const APP_DOWNLOAD_URL = `${API_BASE_URL.replace(/\/api\/v1$/, "")}/app/`;
+export const APP_DOWNLOAD_URL = `${CRM_BASE_URL}/app/`;
 
 type ApiOptions = {
   method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";
@@ -26,7 +32,12 @@ export class ApiError extends Error {
 }
 
 export function apiAuthHeaders(token: string): Record<string, string> {
-  return { Authorization: `Token ${token}` };
+  const headers: Record<string, string> = { Authorization: `Token ${token}` };
+  const slug = getActiveWorkspaceSlug();
+  if (slug && slug !== 'default') {
+    headers['X-Workspace-Slug'] = slug;
+  }
+  return headers;
 }
 
 /** Binary downloads use the same API origin and employee credential as JSON requests. */
@@ -36,7 +47,7 @@ export async function apiDownloadFile(endpoint: string, destination: string, tok
     throw new Error('Invalid attachment address.');
   }
   const FS = await import('expo-file-system/legacy');
-  const task = FS.createDownloadResumable(`${API_BASE_URL}${endpoint}`, destination, {
+  const task = FS.createDownloadResumable(`${getApiBaseUrl()}${endpoint}`, destination, {
     headers: { ...apiAuthHeaders(token), Accept: '*/*', 'Cache-Control': 'no-store' },
   });
   let cancellation: Promise<void> | undefined;
@@ -96,6 +107,11 @@ export async function apiRequest<T>(
 
   if (token) {
     Object.assign(headers, apiAuthHeaders(token));
+  } else {
+    const slug = getActiveWorkspaceSlug();
+    if (slug && slug !== 'default') {
+      headers['X-Workspace-Slug'] = slug;
+    }
   }
 
   const timeoutMs = options.timeoutMs ?? DEFAULT_API_TIMEOUT_MS;
@@ -117,9 +133,10 @@ export async function apiRequest<T>(
         }, timeoutMs)
       : null;
 
+  const baseUrl = getApiBaseUrl();
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}${endpoint}`, {
+    response = await fetch(`${baseUrl}${endpoint}`, {
       method,
       headers,
       signal: controller.signal,
@@ -135,7 +152,7 @@ export async function apiRequest<T>(
         throw err;
       }
       throw new Error(
-        `Cannot reach Vaani at ${API_BASE_URL}. Check that the server is running and your device is on the same network.`
+        `Cannot reach Vaani workspace at ${baseUrl}. Check your internet connection or workspace code.`
       );
     });
   } finally {
@@ -157,6 +174,15 @@ export async function apiRequest<T>(
       response.status,
       data
     );
+
+    if (response.status === 402 || data?.code === 'WORKSPACE_SUSPENDED') {
+      throw new ApiError(
+        (data && typeof data.detail === 'string' && data.detail) ||
+          'This workspace subscription is paused. Please contact your administrator to renew.',
+        response.status,
+        data
+      );
+    }
 
     throw new ApiError(data ? extractErrorMessage(data) : `Request failed (HTTP ${response.status}). Please check the server endpoint.`, response.status, data);
   }

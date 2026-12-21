@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { API_BASE_URL } from './api';
+import { getApiBaseUrl } from './api';
 
 export type RecordingSyncStatus =
   | 'waiting_file'
@@ -47,7 +47,7 @@ const MAX_RECENT_JOBS = 120;
 const MAX_CLAIMED_FINGERPRINTS = 500;
 
 const queueKey = (userId: number) =>
-  `@recording-sync-queue:v1:${encodeURIComponent(API_BASE_URL)}:${userId}`;
+  `@recording-sync-queue:v1:${encodeURIComponent(getApiBaseUrl())}:${userId}`;
 
 let queueWrites: Promise<unknown> = Promise.resolve();
 function serializeQueue<T>(action: () => Promise<T>): Promise<T> {

@@ -1,4 +1,4 @@
-import { apiRequest, API_BASE_URL } from '@/services/api';
+import { apiRequest, getApiBaseUrl } from '@/services/api';
 
 export interface DashboardFollowUp {
   id: number;
@@ -36,8 +36,9 @@ export async function loadFollowUps(token: string, dueOnly = false): Promise<Das
     const next: string | null = Array.isArray(page) ? null : page.next;
     if (!next) break;
     // Never send the session token to an arbitrary pagination host/path.
-    const url: URL = new URL(next, `${API_BASE_URL}/mobile/follow-ups/`);
-    const base = new URL(API_BASE_URL);
+    const apiBase = getApiBaseUrl();
+    const url: URL = new URL(next, `${apiBase}/mobile/follow-ups/`);
+    const base = new URL(apiBase);
     if (url.origin !== base.origin || url.pathname !== `${base.pathname}/mobile/follow-ups/`) {
       throw new Error('Invalid follow-up pagination URL');
     }

@@ -412,7 +412,7 @@ export function LeadProvider({
       if (
         lastCompletedAt > 0 &&
         mutationVersionRef.current === lastCompletedVersion &&
-        Date.now() - lastCompletedAt < 2500
+        Date.now() - lastCompletedAt < 15_000
       ) {
         return Promise.resolve();
       }

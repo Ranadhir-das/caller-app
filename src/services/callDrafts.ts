@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { API_BASE_URL } from './api';
+import { getApiBaseUrl } from './api';
 
 export type CallPayload = {
   client_event_id: string; lead?: number; phone_number?: string;
@@ -33,7 +33,7 @@ export type CallDraft = {
   recordingError?: string;
   recordingQueuedAt?: string;
 };
-const prefix = (userId: number) => `@call-draft:${encodeURIComponent(API_BASE_URL)}:${userId}:`;
+const prefix = (userId: number) => `@call-draft:${encodeURIComponent(getApiBaseUrl())}:${userId}:`;
 const key = (userId: number, id: string) => prefix(userId) + id;
 const memoryDrafts = new Map<string, CallDraft>();
 let writes: Promise<unknown> = Promise.resolve();

@@ -1,6 +1,6 @@
 import { File } from 'expo-file-system';
 import { fetch } from 'expo/fetch';
-import { API_BASE_URL } from './api';
+import { apiAuthHeaders, getApiBaseUrl } from './api';
 import { patchCallDraft, readCallDraft, removeCallDraft } from './callDrafts';
 
 const active = new Set<string>();
@@ -56,9 +56,9 @@ export async function uploadStagedRecordingFile(params: {
   const timeout = setTimeout(() => controller.abort(), 180000);
   try {
     console.log('RECORDING_UPLOAD: uploading staged file for call', params.callId);
-    const response = await fetch(`${API_BASE_URL}/calls/${params.callId}/recording/`, {
+    const response = await fetch(`${getApiBaseUrl()}/calls/${params.callId}/recording/`, {
       method: 'POST',
-      headers: { Authorization: `Token ${params.token}`, Accept: 'application/json' },
+      headers: { ...apiAuthHeaders(params.token), Accept: 'application/json' },
       body,
       signal: controller.signal,
     });
@@ -125,9 +125,9 @@ export async function uploadDraftRecording(userId: number, draftId: string, toke
       const timeout = setTimeout(() => controller.abort(), 180000);
       try {
         console.log('RECORDING_UPLOAD: uploading for call', draft.savedCallId);
-        const response = await fetch(`${API_BASE_URL}/calls/${draft.savedCallId}/recording/`, {
+        const response = await fetch(`${getApiBaseUrl()}/calls/${draft.savedCallId}/recording/`, {
           method: 'POST',
-          headers: { Authorization: `Token ${token}`, Accept: 'application/json' },
+          headers: { ...apiAuthHeaders(token), Accept: 'application/json' },
           body,
           signal: controller.signal,
         });

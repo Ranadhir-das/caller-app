@@ -6,7 +6,7 @@ import {
   type DeviceIncomingCall,
   type ScannedRecordingFile,
 } from '../../modules/recording-sync/src';
-import { API_BASE_URL, apiRequest } from './api';
+import { getApiBaseUrl, apiRequest } from './api';
 import {
   extractPhoneDigitRuns,
   makeFileFingerprint,
@@ -52,7 +52,7 @@ const RECENT_IGNORE_TTL_MS = 10 * 60 * 1000;
 const OLD_IGNORE_TTL_MS = 72 * 3600 * 1000;
 
 const processedKey = (userId: number) =>
-  `@incoming-call-sync-seen:v2:${encodeURIComponent(API_BASE_URL)}:${userId}`;
+  `@incoming-call-sync-seen:v2:${encodeURIComponent(getApiBaseUrl())}:${userId}`;
 
 export function normalizeIndianPhone10(raw?: string | null): string {
   let digits = normalizeDigits(raw);

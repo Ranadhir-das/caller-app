@@ -5,7 +5,14 @@ import { router } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import { getCurrentCoords, openLocationSettings } from "@/services/location";
 import { homeRouteFor } from "@/services/counselor";
-import { useState } from "react";
+import {
+  getActiveWorkspace,
+  resolveAndSelectWorkspace,
+  selectDemoWorkspace,
+  subscribeWorkspace,
+  type WorkspaceConfig,
+} from "@/services/workspace";
+import { useEffect, useState } from "react";
 import {
     ActivityIndicator,
     Alert,
@@ -38,8 +45,47 @@ export default function LoginScreen() {
   const [challenge, setChallenge] = useState<PendingChallenge | null>(null);
   const [consent, setConsent] = useState(false);
   const [loginRemark, setLoginRemark] = useState("");
+  const [workspace, setWorkspace] = useState<WorkspaceConfig>(() => getActiveWorkspace());
+  const [switchingWorkspace, setSwitchingWorkspace] = useState(false);
+  const [workspaceInput, setWorkspaceInput] = useState("");
+  const [workspaceLoading, setWorkspaceLoading] = useState(false);
 
   const { beginLogin, completeLogin } = useAuth();
+
+  useEffect(() => {
+    return subscribeWorkspace((ws) => setWorkspace(ws));
+  }, []);
+
+  const handleConnectWorkspace = async () => {
+    if (!workspaceInput.trim()) {
+      Alert.alert("Workspace", "Enter your company workspace code (e.g. acme) or server URL.");
+      return;
+    }
+    try {
+      setWorkspaceLoading(true);
+      const resolved = await resolveAndSelectWorkspace(workspaceInput.trim());
+      setWorkspace(resolved);
+      setSwitchingWorkspace(false);
+      setWorkspaceInput("");
+      Alert.alert("Workspace Connected", `Connected to ${resolved.companyName} (${resolved.slug}).`);
+    } catch (err) {
+      Alert.alert("Workspace Error", err instanceof Error ? err.message : "Could not find that workspace.");
+    } finally {
+      setWorkspaceLoading(false);
+    }
+  };
+
+  const handleUseDemo = async () => {
+    try {
+      setWorkspaceLoading(true);
+      const demo = await selectDemoWorkspace();
+      setWorkspace(demo);
+      setSwitchingWorkspace(false);
+      setWorkspaceInput("");
+    } finally {
+      setWorkspaceLoading(false);
+    }
+  };
 
   const getGreeting = () => {
     const hour = new Date().getHours();
@@ -194,6 +240,71 @@ export default function LoginScreen() {
         <Text style={styles.subtitle}>
           Employee Login
         </Text>
+
+        {/* Multi-Tenant Workspace Selector (Single-Binary SaaS) */}
+        <View style={styles.workspaceCard}>
+          <View style={styles.workspaceHeader}>
+            <View style={{ flex: 1 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Text style={styles.workspaceName} numberOfLines={1}>{workspace.companyName}</Text>
+                {workspace.isDemo && (
+                  <View style={styles.demoPill}><Text style={styles.demoPillText}>DEMO</Text></View>
+                )}
+              </View>
+              <Text style={styles.workspaceHost} numberOfLines={1}>
+                {workspace.crmBaseUrl.replace(/^https?:\/\//i, '')}
+              </Text>
+            </View>
+            <Pressable
+              style={styles.switchBtn}
+              onPress={() => setSwitchingWorkspace((v) => !v)}
+              disabled={loading || workspaceLoading}
+            >
+              <Text style={styles.switchBtnText}>{switchingWorkspace ? "Cancel" : "Switch"}</Text>
+            </Pressable>
+          </View>
+
+          {switchingWorkspace && (
+            <View style={styles.workspaceSwitcherBody}>
+              <Text style={styles.workspaceHint}>
+                Enter your company code (e.g. acme) or custom HTTPS URL:
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 6 }}>
+                <TextInput
+                  placeholderTextColor={colors.placeholder}
+                  keyboardAppearance={mode}
+                  style={[styles.input, { flex: 1, marginBottom: 0, paddingVertical: 9 }]}
+                  placeholder="company-code"
+                  value={workspaceInput}
+                  onChangeText={setWorkspaceInput}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  editable={!workspaceLoading}
+                />
+                <Pressable
+                  style={[styles.connectBtn, workspaceLoading && styles.buttonDisabled]}
+                  onPress={handleConnectWorkspace}
+                  disabled={workspaceLoading}
+                >
+                  {workspaceLoading ? (
+                    <ActivityIndicator color="#ffffff" size="small" />
+                  ) : (
+                    <Text style={styles.connectBtnText}>Connect</Text>
+                  )}
+                </Pressable>
+              </View>
+              {!workspace.isDemo && (
+                <Pressable
+                  style={styles.demoQuickBtn}
+                  onPress={handleUseDemo}
+                  disabled={workspaceLoading}
+                >
+                  <Text style={styles.demoQuickBtnText}>Or tap here to Try Live Demo (demo.vaaniapp.co.in)</Text>
+                </Pressable>
+              )}
+            </View>
+          )}
+        </View>
 
         {challenge ? (
           <View style={styles.form}>
@@ -357,6 +468,99 @@ const createStyles = (colors: AppColors) => StyleSheet.create({
     fontWeight: "700",
     textAlign: "center",
     marginBottom: 8,
+  },
+
+  workspaceCard: {
+    backgroundColor: colors.surfaceMuted,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 18,
+  },
+
+  workspaceHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+
+  workspaceName: {
+    color: colors.text,
+    fontSize: 14,
+    fontWeight: "700",
+  },
+
+  workspaceHost: {
+    color: colors.muted,
+    fontSize: 12,
+    marginTop: 2,
+  },
+
+  demoPill: {
+    backgroundColor: "#DBEAFE",
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+
+  demoPillText: {
+    color: "#1D4ED8",
+    fontSize: 10,
+    fontWeight: "800",
+  },
+
+  switchBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+
+  switchBtnText: {
+    color: colors.primary,
+    fontSize: 12,
+    fontWeight: "700",
+  },
+
+  workspaceSwitcherBody: {
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+
+  workspaceHint: {
+    color: colors.muted,
+    fontSize: 12,
+  },
+
+  connectBtn: {
+    backgroundColor: colors.primary,
+    paddingHorizontal: 14,
+    borderRadius: 10,
+    justifyContent: "center",
+    alignItems: "center",
+  },
+
+  connectBtnText: {
+    color: "#ffffff",
+    fontWeight: "700",
+    fontSize: 13,
+  },
+
+  demoQuickBtn: {
+    marginTop: 10,
+    paddingVertical: 6,
+    alignItems: "center",
+  },
+
+  demoQuickBtnText: {
+    color: colors.primary,
+    fontSize: 12,
+    fontWeight: "600",
   },
 
   subtitle: {

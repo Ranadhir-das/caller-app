@@ -1,6 +1,6 @@
 import { File } from 'expo-file-system';
 import { fetch } from 'expo/fetch';
-import { apiRequest, apiAuthHeaders, API_BASE_URL } from "./api";
+import { apiRequest, apiAuthHeaders, getApiBaseUrl, getCrmBaseUrl } from "./api";
 
 export type ChatChannel = {
   id: number;
@@ -76,7 +76,7 @@ export async function sendMessageWithAttachment(
 
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}/mobile/chat/channels/${channelId}/messages/`, {
+    response = await fetch(`${getApiBaseUrl()}/mobile/chat/channels/${channelId}/messages/`, {
       method: "POST",
       headers: apiAuthHeaders(token),
       body: formData,
@@ -106,7 +106,7 @@ function attachmentEndpoint(id: number) {
 }
 
 export function chatAttachmentImageSource(id: number, token: string) {
-  return { uri: `${API_BASE_URL}${attachmentEndpoint(id)}`, headers: apiAuthHeaders(token) };
+  return { uri: `${getApiBaseUrl()}${attachmentEndpoint(id)}`, headers: apiAuthHeaders(token) };
 }
 
 export async function openChatAttachment(attachment: ChatAttachment, token: string, signal?: AbortSignal) {
@@ -137,7 +137,7 @@ export function chatSocketUrl(
   ticket: string,
   paramName: "ticket" | "token" = "ticket"
 ): string {
-  const httpBase = API_BASE_URL.replace(/\/api\/v1$/, "");
+  const httpBase = getCrmBaseUrl();
   const wsBase = httpBase.replace(/^http/, "ws");
   return `${wsBase}/ws/chat/${channelId}/?${paramName}=${encodeURIComponent(ticket)}`;
 }
@@ -147,6 +147,6 @@ export function resolveAttachmentUrl(fileUrl: string): string {
   if (fileUrl.startsWith("http://") || fileUrl.startsWith("https://")) {
     return fileUrl;
   }
-  const hostBase = API_BASE_URL.replace(/\/api\/v1$/, "");
+  const hostBase = getCrmBaseUrl();
   return `${hostBase}${fileUrl.startsWith("/") ? "" : "/"}${fileUrl}`;
 }

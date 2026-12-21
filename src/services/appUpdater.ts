@@ -42,7 +42,9 @@ export type UpdateState = {
   fileUri?: string;
 };
 
-export const DEFAULT_UPDATE_METADATA_URL = 'https://vaaniapp.co.in/app/download/latest.json';
+export const DEFAULT_UPDATE_METADATA_URL = (
+  process.env.EXPO_PUBLIC_UPDATE_METADATA_URL || 'https://releases.vaaniapp.co.in/android/latest.json'
+);
 
 let state: UpdateState = { status: 'checking' };
 let busy = false;
@@ -120,14 +122,16 @@ export function parseUpdateInfo(value: unknown): UpdateInfo {
     throw new Error('The APK URL must use HTTPS without credentials or query parameters.');
   }
 
-  // Trusted host verification: only allow production host (plus standard local hosts in dev/test)
-  const trustedHosts = ['vaaniapp.co.in', 'www.vaaniapp.co.in'];
+  // Trusted host verification: allow central release CDN & official *.vaaniapp.co.in SaaS subdomains
+  const trustedHosts = ['vaaniapp.co.in', 'www.vaaniapp.co.in', 'app.vaaniapp.co.in', 'demo.vaaniapp.co.in', 'releases.vaaniapp.co.in'];
   const isDevOrTest = (typeof __DEV__ !== 'undefined' && __DEV__) || (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test');
   if (isDevOrTest) {
     trustedHosts.push('localhost', '127.0.0.1', '10.0.2.2', 'example.com');
   }
-  if (!trustedHosts.includes(url.hostname)) {
-    throw new Error('The APK URL must point to the trusted production domain.');
+  const hostLower = url.hostname.toLowerCase();
+  const isTrustedSubdomain = hostLower.endsWith('.vaaniapp.co.in') && !hostLower.slice(0, -'.vaaniapp.co.in'.length).includes('.');
+  if (!trustedHosts.includes(hostLower) && !isTrustedSubdomain) {
+    throw new Error('The APK URL must point to a trusted Vaani domain.');
   }
 
   let releaseNotes: string[] = [];
