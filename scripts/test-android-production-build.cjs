@@ -13,7 +13,7 @@ test('production selects the exact URL before Expo dotenv/config evaluation', ()
     loadEnv(root, options) { assert.equal(root, '/fixture'); assert.equal(options.silent, true); assert.equal(env.NODE_ENV, 'production'); assert.equal(env.EXPO_PUBLIC_API_BASE_URL, PRODUCTION_API_BASE_URL); },
     getConfig() { return { exp: { ...config, extra: { ...config.extra, apiBaseUrl: env.EXPO_PUBLIC_API_BASE_URL } } }; },
   });
-  assert.equal(result.extra.apiBaseUrl, 'https://vaaniapp.co.in/api/v1');
+  assert.equal(result.extra.apiBaseUrl, 'https://app.vaaniapp.co.in/api/v1');
   assert.equal(result.android.versionCode, 23); assert.equal(result.extra.eas.projectId, 'existing');
 });
 

@@ -18,14 +18,21 @@ try {
     $buildMode = $Mode.ToLowerInvariant()
     $env:NODE_ENV = $buildMode
     if ($Mode -eq 'Production') {
-        $env:EXPO_PUBLIC_API_BASE_URL = 'https://vaaniapp.co.in/api/v1'
+        $env:EXPO_PUBLIC_API_BASE_URL = 'https://app.vaaniapp.co.in/api/v1'
         $credentialsFile = Join-Path $projectDirectory 'credentials.json'
+        if (-not (Test-Path $credentialsFile)) {
+            $siblingCreds = Join-Path (Split-Path $projectDirectory -Parent) 'caller-app\credentials.json'
+            if (Test-Path $siblingCreds) { $credentialsFile = $siblingCreds }
+        }
         if (Test-Path $credentialsFile) {
             $credentials = Get-Content -Raw -LiteralPath $credentialsFile | ConvertFrom-Json
             if ($credentials.android -and $credentials.android.keystore) {
                 $env:VAANI_KEYSTORE_PASSWORD = $credentials.android.keystore.keystorePassword
                 $env:VAANI_KEY_ALIAS = $credentials.android.keystore.keyAlias
                 $env:VAANI_KEY_PASSWORD = $credentials.android.keystore.keyPassword
+                $ksBase = Split-Path $credentialsFile -Parent
+                $ksPath = Join-Path $ksBase $credentials.android.keystore.keystorePath
+                if (Test-Path $ksPath) { $env:VAANI_KEYSTORE_PATH = $ksPath }
             }
         }
     }
@@ -50,6 +57,30 @@ try {
     & node .\scripts\sync-android-version.cjs
     if ($LASTEXITCODE -ne 0) { throw "Android version sync failed with exit code $LASTEXITCODE" }
 
+    # 2b. Ensure release signing config is present when prebuilding a fresh Android directory
+    if ($Mode -eq 'Production' -and (Test-Path $buildGradle)) {
+        $gradleContent = Get-Content -Raw -LiteralPath $buildGradle
+        if ($gradleContent.Contains('signingConfigs {') -and (-not $gradleContent.Contains('VAANI_KEYSTORE_PASSWORD'))) {
+            $releaseSigningBlock = @"
+        debug {
+            storeFile file('debug.keystore')
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+        release {
+            storeFile file(System.getenv("VAANI_KEYSTORE_PATH") ?: '../../credentials/android/keystore.jks')
+            storePassword System.getenv("VAANI_KEYSTORE_PASSWORD")
+            keyAlias System.getenv("VAANI_KEY_ALIAS")
+            keyPassword System.getenv("VAANI_KEY_PASSWORD")
+        }
+"@
+            $gradleContent = $gradleContent -replace '(?s)        debug \{\s*storeFile file\(''debug\.keystore''\)\s*storePassword ''android''\s*keyAlias ''androiddebugkey''\s*keyPassword ''android''\s*\}', $releaseSigningBlock
+            $gradleContent = $gradleContent -replace '(?s)(release \{\s*(?://[^\r\n]*\r?\n\s*)*)signingConfig signingConfigs\.debug', '$1signingConfig signingConfigs.release'
+            Set-Content -LiteralPath $buildGradle -Value $gradleContent -Encoding UTF8
+        }
+    }
+
     $gradleTask = if ($Mode -eq 'Production') { 'assembleRelease' } else { 'assembleDebug' }
     $prevAction = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -63,6 +94,7 @@ try {
     $env:ANDROID_HOME = $previousAndroid
     $env:NODE_ENV = $previousNode
     $env:EXPO_PUBLIC_API_BASE_URL = $previousApi
+    $env:VAANI_KEYSTORE_PATH = $null
     $env:VAANI_KEYSTORE_PASSWORD = $null
     $env:VAANI_KEY_ALIAS = $null
     $env:VAANI_KEY_PASSWORD = $null

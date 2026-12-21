@@ -43,7 +43,8 @@ export type UpdateState = {
 };
 
 export const DEFAULT_UPDATE_METADATA_URL = (
-  process.env.EXPO_PUBLIC_UPDATE_METADATA_URL || 'https://releases.vaaniapp.co.in/android/latest.json'
+  (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_UPDATE_METADATA_URL)
+  || 'https://app.vaaniapp.co.in/app/download/latest.json'
 );
 
 let state: UpdateState = { status: 'checking' };

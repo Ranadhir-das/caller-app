@@ -1,6 +1,6 @@
 const path = require('node:path');
 
-const PRODUCTION_API_BASE_URL = 'https://vaaniapp.co.in/api/v1';
+const PRODUCTION_API_BASE_URL = 'https://app.vaaniapp.co.in/api/v1';
 
 function assertProductionApiUrl(value) {
   // Exact allowlist rejects HTTP, localhost, LAN/private IPs, credentials, and alternate origins.
