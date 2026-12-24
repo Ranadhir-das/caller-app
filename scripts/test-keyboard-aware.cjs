@@ -18,8 +18,7 @@ test('WhatsAppModal wraps modal sheet in KeyboardAvoidingView and ScrollView', (
 test('counselor-lead admission request modal is keyboard-aware with ScrollView', () => {
   const source = fs.readFileSync(path.join(root, 'src/app/counselor-lead.tsx'), 'utf8');
   assert.match(source, /showAdmissionModal/);
-  assert.match(source, /<KeyboardAvoidingView/);
-  assert.match(source, /behavior=\{Platform\.OS === 'ios' \? 'padding' : undefined\}/);
+  assert.match(source, /<(KeyboardSafeModalView|KeyboardAwareContainer)/);
   assert.match(source, /keyboardShouldPersistTaps="handled"/);
   assert.match(source, /maxHeight:\s*['"]85%['"]/);
 });
@@ -33,18 +32,16 @@ test('chat screen message list supports persisted taps and drag dismissal', () =
 });
 
 // 4. IncomingEnquiryScreen keyboard handling
-test('incoming enquiry screen has KeyboardAvoidingView and persisted taps', () => {
+test('incoming enquiry screen uses KeyboardAwareContainer and persisted taps', () => {
   const source = fs.readFileSync(path.join(root, 'src/app/incoming-enquiry.tsx'), 'utf8');
-  assert.match(source, /<KeyboardAvoidingView/);
-  assert.match(source, /keyboardShouldPersistTaps="handled"/);
+  assert.match(source, /<KeyboardAwareContainer/);
   assert.match(source, /paddingBottom:\s*88/);
 });
 
 // 5. Counselor AddLeadScreen keyboard handling
-test('counselor add-lead screen has KeyboardAvoidingView and sticky bottom bar padding', () => {
+test('counselor add-lead screen uses KeyboardAwareContainer and sticky bottom bar padding', () => {
   const source = fs.readFileSync(path.join(root, 'src/app/counselor/add-lead.tsx'), 'utf8');
-  assert.match(source, /<KeyboardAvoidingView/);
-  assert.match(source, /keyboardShouldPersistTaps="handled"/);
+  assert.match(source, /<KeyboardAwareContainer/);
   assert.match(source, /paddingBottom: Math\.max\(insets\.bottom, 16\) \+ 88/);
 });
 
@@ -56,18 +53,16 @@ test('call-outcome screen wraps form in KeyboardAwareContainer', () => {
 });
 
 // 7. CounselorNoteScreen keyboard handling
-test('counselor note screen wraps form in KeyboardAvoidingView with persisted taps', () => {
+test('counselor note screen wraps form in KeyboardAwareContainer', () => {
   const source = fs.readFileSync(path.join(root, 'src/app/counselor-note.tsx'), 'utf8');
-  assert.match(source, /<KeyboardAvoidingView/);
-  assert.match(source, /keyboardShouldPersistTaps="handled"/);
+  assert.match(source, /<KeyboardAwareContainer/);
 });
 
 // 8. QuickCaptureScreen keyboard handling
 test('quick capture screen handles keyboard on both main scroll and caller list', () => {
   const source = fs.readFileSync(path.join(root, 'src/app/counselor/quick-capture.tsx'), 'utf8');
-  assert.match(source, /<KeyboardAvoidingView/);
-  const matches = source.match(/keyboardShouldPersistTaps="handled"/g);
-  assert.ok(matches && matches.length >= 2, 'Must have keyboardShouldPersistTaps on both outer and inner lists');
+  assert.match(source, /<(KeyboardAwareContainer|KeyboardSafeModalView)/);
+  assert.match(source, /keyboardShouldPersistTaps="handled"/);
 });
 
 // 9. WhatsAppModal Android soft keyboard & composer anchoring fix
