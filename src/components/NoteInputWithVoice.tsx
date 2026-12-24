@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useKeyboardField } from './KeyboardAwareContainer';
 import {
   ActivityIndicator,
@@ -47,9 +47,18 @@ export function NoteInputWithVoice({
   const { colors, mode } = useAppTheme();
   const wrapper = useRef<View>(null);
   const active = useRef(false);
+  const focusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (focusTimer.current) {
+        clearTimeout(focusTimer.current);
+        focusTimer.current = null;
+      }
+    };
+  }, []);
   const { reveal, availableHeight } = useKeyboardField();
   const [textHeight, setTextHeight] = useState(88);
-  const visibleHeight = Math.min(Math.max(88, textHeight), Math.max(64, Math.min(180, availableHeight - 32)));
+  const visibleHeight = Math.min(Math.max(88, textHeight), Math.max(68, Math.min(180, availableHeight - 44)));
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const [interimText, setInterimText] = useState('');
 
@@ -147,8 +156,25 @@ export function NoteInputWithVoice({
             multiline && { height: visibleHeight, maxHeight: visibleHeight, minHeight: Math.min(88, visibleHeight) },
           ]}
           scrollEnabled={multiline}
-          onFocus={event => { active.current = true; reveal(wrapper.current); textInputProps.onFocus?.(event); }}
-          onBlur={event => { active.current = false; reveal(null); textInputProps.onBlur?.(event); }}
+          onFocus={event => {
+            active.current = true;
+            reveal(wrapper.current);
+            if (focusTimer.current) clearTimeout(focusTimer.current);
+            focusTimer.current = setTimeout(() => {
+              focusTimer.current = null;
+              if (active.current) reveal(wrapper.current);
+            }, 140);
+            textInputProps.onFocus?.(event);
+          }}
+          onBlur={event => {
+            active.current = false;
+            if (focusTimer.current) {
+              clearTimeout(focusTimer.current);
+              focusTimer.current = null;
+            }
+            reveal(null);
+            textInputProps.onBlur?.(event);
+          }}
           onContentSizeChange={event => {
             const nextHeight = Math.round(event.nativeEvent.contentSize.height);
             setTextHeight(prev => {
@@ -158,7 +184,10 @@ export function NoteInputWithVoice({
             });
             textInputProps.onContentSizeChange?.(event);
           }}
-          onSelectionChange={event => { textInputProps.onSelectionChange?.(event); }}
+          onSelectionChange={event => {
+            if (active.current) reveal(wrapper.current);
+            textInputProps.onSelectionChange?.(event);
+          }}
         />
 
         <Pressable

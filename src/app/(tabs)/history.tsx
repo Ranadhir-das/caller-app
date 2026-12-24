@@ -628,6 +628,8 @@ export default function HistoryScreen() {
           data={filteredHistory}
           keyExtractor={(item) => item.id}
           renderItem={renderHistoryItem}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           contentContainerStyle={styles.list}
           showsVerticalScrollIndicator={false}
         />

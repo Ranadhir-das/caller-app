@@ -6,10 +6,8 @@ import {
   FlatList,
   Image,
   Keyboard,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -18,6 +16,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 
+import { KeyboardAwareContainer, KeyboardSafeModalView } from '@/components/KeyboardAwareContainer';
 import { useAuth } from '@/context/AuthContext';
 import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeContext';
 import {
@@ -450,10 +449,7 @@ export default function QuickCaptureScreen() {
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      <KeyboardSafeModalView style={{ flex: 1 }}>
         {/* Top App Header */}
         <View style={styles.topNav}>
           <Pressable
@@ -472,13 +468,12 @@ export default function QuickCaptureScreen() {
           <View style={{ width: 50 }} />
         </View>
 
-        <ScrollView
+        <KeyboardAwareContainer
           nestedScrollEnabled={true}
           contentContainerStyle={[
             styles.scrollContent,
             { paddingBottom: Math.max(insets.bottom, 16) + 90 },
           ]}
-          keyboardShouldPersistTaps="handled"
         >
           {/* STEP 1: CAPTURE ENTRY */}
           {step === 'capture' && (
@@ -1056,7 +1051,7 @@ export default function QuickCaptureScreen() {
               </View>
             </View>
           )}
-        </ScrollView>
+        </KeyboardAwareContainer>
 
         {/* BOTTOM FIXED CTA BAR */}
         {step === 'candidates' && candidates.length > 0 && (
@@ -1096,7 +1091,7 @@ export default function QuickCaptureScreen() {
             </Pressable>
           </View>
         )}
-      </KeyboardAvoidingView>
+      </KeyboardSafeModalView>
     </SafeAreaView>
   );
 }

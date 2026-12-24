@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -13,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
+import { KeyboardSafeModalView } from '@/components/KeyboardAwareContainer';
 import { useAppTheme, useAppStyles, type AppColors } from '@/context/AppThemeContext';
 import {
   type ProjectDetail,
@@ -155,10 +155,7 @@ export function AdminDueDateModal({
         if (!submitting) onClose();
       }}
     >
-      <KeyboardAvoidingView
-        style={styles.overlay}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      <KeyboardSafeModalView style={styles.overlay}>
         <Pressable
           style={styles.backdropTap}
           onPress={() => {
@@ -336,7 +333,7 @@ export function AdminDueDateModal({
             </View>
           </ScrollView>
         </View>
-      </KeyboardAvoidingView>
+      </KeyboardSafeModalView>
     </Modal>
   );
 }

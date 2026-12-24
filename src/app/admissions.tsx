@@ -262,6 +262,8 @@ export default function AdmissionsScreen() {
         data={filteredAdmissions}
         keyExtractor={(item) => String(item.id)}
         renderItem={renderAdmissionCard}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={() => loadAdmissions(true)} tintColor={colors.accent} />
         }

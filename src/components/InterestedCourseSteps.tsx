@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { Modal, View, Text, TextInput, Pressable, ScrollView, KeyboardAvoidingView, Platform, StyleSheet } from 'react-native';
+import { Modal, View, Text, TextInput, Pressable, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { KeyboardAwareContainer } from '@/components/KeyboardAwareContainer';
 import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeContext';
 import { COURSES, validYear, validCourse } from '@/services/courses';
 
@@ -18,8 +19,7 @@ export function InterestedCourseSteps(props: Props) {
   const courseValid = validCourse(course, custom);
   return <Modal visible={props.visible} animationType="slide" onRequestClose={props.onCancel}>
     <SafeAreaView style={styles.page}>
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
+      <KeyboardAwareContainer contentContainerStyle={styles.content}>
           <Pressable accessibilityRole="button" onPress={() => step === 2 ? setStep(1) : props.onCancel()} style={styles.back}><Text style={styles.link}>Back</Text></Pressable>
           <Text style={styles.title}>Interested</Text>
           <Text style={styles.muted}>Step {step} of 2</Text>
@@ -40,8 +40,7 @@ export function InterestedCourseSteps(props: Props) {
           <Pressable accessibilityRole="button" disabled={step === 1 ? !courseValid : !validYear(year)} style={[styles.button, (step === 1 ? !courseValid : !validYear(year)) && styles.disabled]}
             onPress={() => step === 1 ? setStep(2) : props.onComplete(course, course === 'OTHERS' ? custom.trim() : '', year)}><Text style={styles.buttonText}>{step === 1 ? 'Continue to Year' : 'Use Course and Year'}</Text></Pressable>
           <Pressable onPress={props.onCancel} style={styles.back}><Text style={styles.link}>Cancel</Text></Pressable>
-        </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAwareContainer>
     </SafeAreaView>
   </Modal>;
 }

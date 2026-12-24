@@ -1,7 +1,9 @@
 import { useCallback, useRef, useState } from 'react';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { ActivityIndicator, Alert, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { KeyboardAwareContainer } from '@/components/KeyboardAwareContainer';
+import { NoteInputWithVoice } from '@/components/NoteInputWithVoice';
 import { useAuth } from '@/context/AuthContext';
 import { useAppStyles } from '@/context/AppThemeContext';
 import { apostilleApi, apostillePayload, canUseApostille, type ApostilleInput, type ApostilleLead } from '@/services/apostille';
@@ -61,7 +63,7 @@ export default function ApostilleLeadScreen() {
   };
   if (!canUseApostille(user)) return <SafeAreaView><Text>Apostille access is not available for this account.</Text></SafeAreaView>;
   const disabled = busy || !!frozen.current;
-  return <SafeAreaView style={styles.screen}><ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
+  return <SafeAreaView style={styles.screen}><KeyboardAwareContainer contentContainerStyle={styles.content}>
     <Pressable onPress={() => router.back()}><Text style={styles.link}>Back</Text></Pressable>
     <Text style={styles.title}>{isNew ? 'Add Apostille Lead' : record?.name || 'Apostille Lead'}</Text>
     {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
@@ -69,7 +71,7 @@ export default function ApostilleLeadScreen() {
       {([['name', 'Name *'], ['phone', 'Phone Number *'], ['country', 'Country Name *'], ['document_name', 'Document Name *']] as const).map(([key, label]) => <View key={key} style={{ gap: 8 }}><Text style={styles.text}>{label}</Text><TextInput accessibilityLabel={label} style={styles.input} editable={!disabled} value={input[key]} keyboardType={key === 'phone' ? 'phone-pad' : 'default'} onChangeText={value => setInput(old => ({ ...old, [key]: value }))} /></View>)}
       <Text style={styles.text}>Number Of Documents *</Text><TextInput accessibilityLabel="Number Of Documents" style={styles.input} keyboardType="number-pad" editable={!disabled} value={count} onChangeText={setCount} />
       <Text style={styles.text}>Conversion *</Text><View style={styles.row}>{[true, false].map(value => <Pressable key={String(value)} style={styles.card} disabled={disabled} accessibilityState={{ selected: conversion === value }} onPress={() => { setConversion(value); setInput(old => ({ ...old, notes: '', reason: '' })); }}><Text style={conversion === value ? styles.link : styles.text}>{value ? 'Yes' : 'No'}</Text></Pressable>)}</View>
-      {conversion !== null && <><Text style={styles.text}>{conversion ? 'Notes' : 'Reason *'}</Text><TextInput style={styles.input} multiline editable={!disabled} value={conversion ? input.notes : input.reason} onChangeText={value => setInput(old => ({ ...old, [conversion ? 'notes' : 'reason']: value }))} /></>}
+      {conversion !== null && <NoteInputWithVoice label={conversion ? 'Notes' : 'Reason *'} placeholder={conversion ? 'Add notes (tap mic to speak)...' : 'Enter reason (tap mic to speak)...'} multiline editable={!disabled} value={conversion ? input.notes : input.reason} onChangeText={value => setInput(old => ({ ...old, [conversion ? 'notes' : 'reason']: value }))} />}
       <Pressable accessibilityState={{ busy, disabled: busy }} disabled={busy} style={styles.button} onPress={() => void save()}><Text style={styles.buttonText}>{busy ? 'Saving…' : frozen.current ? 'Retry Save' : 'Save Lead'}</Text></Pressable>
     </> : record && <>
       <View style={styles.card}><Text style={styles.name}>{record.phone}</Text><Text style={styles.text}>{record.country || 'Country not recorded'}</Text><Text style={styles.text}>{record.document_name || 'Document not recorded'} · {record.number_of_documents ?? '—'} documents</Text><Text style={styles.text}>Conversion: {record.conversion === null ? 'Not recorded' : record.conversion ? 'Yes' : 'No'}</Text><Text style={styles.text}>{record.conversion ? record.conversion_notes : record.reason}</Text><Text style={styles.muted}>{record.assigned_caller_name || 'Pending assignment'} · {record.status_display}</Text><Text style={styles.text}>Call notes: {record.notes || '—'}</Text></View>
@@ -78,5 +80,5 @@ export default function ApostilleLeadScreen() {
       <Text style={styles.name}>Call history</Text>{record.calls?.map(item => <View key={item.id} style={styles.card}><Text style={styles.name}>{item.outcome_display}</Text><Text style={styles.muted}>{new Date(item.started_at).toLocaleString()}</Text><Text style={styles.text}>{item.notes || 'No notes'}</Text>{item.followup && <Text style={styles.text}>Follow-up: {new Date(item.followup.scheduled_at).toLocaleString()} · {item.followup.status}</Text>}</View>)}
       {!record.calls?.length && <Text style={styles.muted}>No calls yet.</Text>}
     </>}
-  </ScrollView></SafeAreaView>;
+  </KeyboardAwareContainer></SafeAreaView>;
 }

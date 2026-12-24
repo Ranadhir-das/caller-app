@@ -56,17 +56,20 @@ export function WhatsAppModal({
 
   useEffect(() => {
     if (Platform.OS !== "android") return;
-    const showSub = Keyboard.addListener("keyboardDidShow", (e) => {
-      setAndroidKeyboardHeight(e.endCoordinates.height);
+    const handleShow = (e: { endCoordinates?: { height?: number } }) => {
+      setAndroidKeyboardHeight(Math.max(0, Math.round(e?.endCoordinates?.height || 0)));
       setTimeout(() => {
         scrollViewRef.current?.scrollToEnd({ animated: true });
-      }, 50);
-    });
+      }, 60);
+    };
+    const showSub = Keyboard.addListener("keyboardDidShow", handleShow);
+    const changeSub = Keyboard.addListener("keyboardDidChangeFrame", handleShow);
     const hideSub = Keyboard.addListener("keyboardDidHide", () => {
       setAndroidKeyboardHeight(0);
     });
     return () => {
       showSub.remove();
+      changeSub.remove();
       hideSub.remove();
     };
   }, []);

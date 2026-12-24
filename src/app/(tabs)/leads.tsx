@@ -811,6 +811,8 @@ export default function LeadsScreen() {
               renderItem={renderAvailableLead}
               refreshing={refreshing || loadingAvailable}
               onRefresh={refresh}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode="on-drag"
               showsVerticalScrollIndicator={false}
               contentContainerStyle={styles.list}
             />

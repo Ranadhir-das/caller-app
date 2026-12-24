@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, View, Text, TextInput, Pressable, StyleSheet } from 'react-native';
 import { useAuth } from '@/context/AuthContext';
 import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeContext';
+import { useKeyboardField } from '@/components/KeyboardAwareContainer';
 import {
   getCachedWhatsAppTemplates,
   listWhatsAppTemplates,
@@ -18,6 +19,8 @@ export function OutcomeWhatsAppEditor({ message, templateId, disabled, values, o
   const { token, user } = useAuth();
   const styles = useAppStyles(makeStyles);
   const { colors } = useAppTheme();
+  const { reveal } = useKeyboardField();
+  const editorRef = useRef<View>(null);
   const [templates, setTemplates] = useState<WhatsAppTemplate[]>(() => getCachedWhatsAppTemplates(token) ?? []);
   const [expanded, setExpanded] = useState(!!message);
   const [busy, setBusy] = useState(false);
@@ -59,10 +62,10 @@ export function OutcomeWhatsAppEditor({ message, templateId, disabled, values, o
           <Pressable disabled={disabled || busy} style={styles.control} onPress={() => Alert.alert('Delete template?', selected.title, [{ text: 'Cancel', style: 'cancel' }, { text: 'Delete', style: 'destructive', onPress: () => void run(async () => { await deleteWhatsAppTemplate(token!, selected.id); await reload(); onChange(message); }) }])}><Text style={styles.link}>Delete template</Text></Pressable>
         </>}
       </View>
-      {editing !== undefined && <View style={styles.editor}>
+      {editing !== undefined && <View ref={editorRef} style={styles.editor}>
         <Text style={styles.heading}>{editing ? 'Edit your template' : 'New private template'}</Text>
-        <TextInput style={styles.input} editable={!busy && !disabled} value={title} onChangeText={setTitle} maxLength={150} placeholder="Template name" placeholderTextColor={colors.placeholder} />
-        <TextInput style={styles.input} editable={!busy && !disabled} value={body} onChangeText={setBody} maxLength={4000} multiline placeholder="Template message" placeholderTextColor={colors.placeholder} />
+        <TextInput style={styles.input} editable={!busy && !disabled} value={title} onChangeText={setTitle} onFocus={() => reveal(editorRef.current)} maxLength={150} placeholder="Template name" placeholderTextColor={colors.placeholder} />
+        <TextInput style={styles.input} editable={!busy && !disabled} value={body} onChangeText={setBody} onFocus={() => reveal(editorRef.current)} onContentSizeChange={() => reveal(editorRef.current)} maxLength={4000} multiline placeholder="Template message" placeholderTextColor={colors.placeholder} />
         <Text style={styles.muted}>{'Placeholders: {{student_name}}, {{course}}, {{year}}, {{caller_name}}'}</Text>
         <Pressable style={styles.control} disabled={busy || disabled || !title.trim() || !body.trim()} onPress={() => void run(async () => { const saved = await saveWhatsAppTemplate(token!, { title: title.trim(), message: body.trim() }, editing?.id); await reload(); onChange(renderWhatsAppTemplate(saved.message, values), saved.id); setEditing(undefined); })}><Text style={styles.link}>{busy ? 'Saving?' : 'Save template'}</Text></Pressable>
         <Pressable disabled={busy} onPress={() => setEditing(undefined)} style={styles.control}><Text style={styles.link}>Cancel</Text></Pressable>

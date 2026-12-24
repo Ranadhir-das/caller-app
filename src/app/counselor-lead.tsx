@@ -4,7 +4,6 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
-  KeyboardAvoidingView,
   Modal,
   PermissionsAndroid,
   Platform,
@@ -17,6 +16,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { KeyboardSafeModalView } from '@/components/KeyboardAwareContainer';
 import { useAuth } from '@/context/AuthContext';
 import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeContext';
 import { AnimatedBackButton } from '@/components/AnimatedBackButton';
@@ -629,114 +629,104 @@ export default function CounselorLeadDetailScreen() {
 
       {/* Mark Contacted by Message Modal */}
       <Modal visible={showMessageModal} transparent animationType="slide" onRequestClose={() => setShowMessageModal(false)}>
-        <KeyboardAvoidingView
-          style={{ flex: 1 }}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        >
-          <View style={styles.modalBackdrop}>
-            <Pressable style={StyleSheet.absoluteFill} onPress={() => setShowMessageModal(false)} />
-            <View style={styles.modalSheet}>
-              <ScrollView
-                keyboardShouldPersistTaps="handled"
-                showsVerticalScrollIndicator={false}
-                contentContainerStyle={{ gap: 14 }}
-              >
-                <Text style={styles.modalTitle}>Contacted by Message</Text>
-                <Text style={styles.modalSubtitle}>
-                  For students interested in next year (or deferred intake) where calling is total waste of time. Record that you texted or sent them WhatsApp details.
-                </Text>
+        <KeyboardSafeModalView style={styles.modalBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setShowMessageModal(false)} />
+          <View style={styles.modalSheet}>
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ gap: 14 }}
+            >
+              <Text style={styles.modalTitle}>Contacted by Message</Text>
+              <Text style={styles.modalSubtitle}>
+                For students interested in next year (or deferred intake) where calling is total waste of time. Record that you texted or sent them WhatsApp details.
+              </Text>
 
-                <TextInput
-                  value={messageNote}
-                  onChangeText={setMessageNote}
-                  placeholder="e.g. Student is interested in next year intake. Sent brochure and fee details via WhatsApp..."
-                  placeholderTextColor={colors.placeholder}
-                  multiline
-                  numberOfLines={4}
-                  style={styles.modalInput}
-                />
+              <TextInput
+                value={messageNote}
+                onChangeText={setMessageNote}
+                placeholder="e.g. Student is interested in next year intake. Sent brochure and fee details via WhatsApp..."
+                placeholderTextColor={colors.placeholder}
+                multiline
+                numberOfLines={4}
+                style={styles.modalInput}
+              />
 
-                <View style={styles.modalActions}>
-                  <Pressable
-                    accessibilityRole="button"
-                    style={[styles.modalBtn, styles.modalCancelBtn]}
-                    onPress={() => setShowMessageModal(false)}
-                    disabled={submittingMessage}
-                  >
-                    <Text style={styles.modalCancelText}>Cancel</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Save & Mark Contacted"
-                    style={[styles.modalBtn, styles.modalMessageSubmitBtn]}
-                    onPress={handleMarkContactedByMessage}
-                    disabled={submittingMessage}
-                  >
-                    <Text style={styles.modalSubmitText}>
-                      {submittingMessage ? 'Saving...' : 'Save & Mark Contacted'}
-                    </Text>
-                  </Pressable>
-                </View>
-              </ScrollView>
-            </View>
+              <View style={styles.modalActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  style={[styles.modalBtn, styles.modalCancelBtn]}
+                  onPress={() => setShowMessageModal(false)}
+                  disabled={submittingMessage}
+                >
+                  <Text style={styles.modalCancelText}>Cancel</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Save & Mark Contacted"
+                  style={[styles.modalBtn, styles.modalMessageSubmitBtn]}
+                  onPress={handleMarkContactedByMessage}
+                  disabled={submittingMessage}
+                >
+                  <Text style={styles.modalSubmitText}>
+                    {submittingMessage ? 'Saving...' : 'Save & Mark Contacted'}
+                  </Text>
+                </Pressable>
+              </View>
+            </ScrollView>
           </View>
-        </KeyboardAvoidingView>
+        </KeyboardSafeModalView>
       </Modal>
 
       {/* Request Admission Modal */}
       <Modal visible={showAdmissionModal} transparent animationType="slide" onRequestClose={() => setShowAdmissionModal(false)}>
-        <KeyboardAvoidingView
-          style={{ flex: 1 }}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        >
-          <View style={styles.modalBackdrop}>
-            <Pressable style={StyleSheet.absoluteFill} onPress={() => setShowAdmissionModal(false)} />
-            <View style={styles.modalSheet}>
-              <ScrollView
-                keyboardShouldPersistTaps="handled"
-                showsVerticalScrollIndicator={false}
-                contentContainerStyle={{ gap: 14 }}
-              >
-                <Text style={styles.modalTitle}>Request Admission Review</Text>
-                <Text style={styles.modalSubtitle}>
-                  Ask an Administrator or Manager to review {lead.name} for admission. Note: Submitting does NOT finalize the admission.
-                </Text>
+        <KeyboardSafeModalView style={styles.modalBackdrop}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setShowAdmissionModal(false)} />
+          <View style={styles.modalSheet}>
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ gap: 14 }}
+            >
+              <Text style={styles.modalTitle}>Request Admission Review</Text>
+              <Text style={styles.modalSubtitle}>
+                Ask an Administrator or Manager to review {lead.name} for admission. Note: Submitting does NOT finalize the admission.
+              </Text>
 
-                <TextInput
-                  value={admissionMessage}
-                  onChangeText={setAdmissionMessage}
-                  placeholder="Add details for the reviewer (e.g. documents verified, eligibility checked)..."
-                  placeholderTextColor={colors.placeholder}
-                  multiline
-                  numberOfLines={4}
-                  style={styles.modalInput}
-                />
+              <TextInput
+                value={admissionMessage}
+                onChangeText={setAdmissionMessage}
+                placeholder="Add details for the reviewer (e.g. documents verified, eligibility checked)..."
+                placeholderTextColor={colors.placeholder}
+                multiline
+                numberOfLines={4}
+                style={styles.modalInput}
+              />
 
-                <View style={styles.modalActions}>
-                  <Pressable
-                    accessibilityRole="button"
-                    style={[styles.modalBtn, styles.modalCancelBtn]}
-                    onPress={() => setShowAdmissionModal(false)}
-                    disabled={submittingAdmission}
-                  >
-                    <Text style={styles.modalCancelText}>Cancel</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Submit Request"
-                    style={[styles.modalBtn, styles.modalSubmitBtn]}
-                    onPress={handleRequestAdmission}
-                    disabled={submittingAdmission}
-                  >
-                    <Text style={styles.modalSubmitText}>
-                      {submittingAdmission ? 'Submitting...' : 'Submit Request'}
-                    </Text>
-                  </Pressable>
-                </View>
-              </ScrollView>
-            </View>
+              <View style={styles.modalActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  style={[styles.modalBtn, styles.modalCancelBtn]}
+                  onPress={() => setShowAdmissionModal(false)}
+                  disabled={submittingAdmission}
+                >
+                  <Text style={styles.modalCancelText}>Cancel</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Submit Request"
+                  style={[styles.modalBtn, styles.modalSubmitBtn]}
+                  onPress={handleRequestAdmission}
+                  disabled={submittingAdmission}
+                >
+                  <Text style={styles.modalSubmitText}>
+                    {submittingAdmission ? 'Submitting...' : 'Submit Request'}
+                  </Text>
+                </Pressable>
+              </View>
+            </ScrollView>
           </View>
-        </KeyboardAvoidingView>
+        </KeyboardSafeModalView>
       </Modal>
     </SafeAreaView>
   );

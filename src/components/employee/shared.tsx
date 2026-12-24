@@ -1,5 +1,7 @@
+import { useRef } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useAppStyles, useAppTheme, AppColors } from '@/context/AppThemeContext';
+import { useKeyboardField } from '@/components/KeyboardAwareContainer';
 
 export const makeStyles = (c: AppColors) => StyleSheet.create({
   container: { flex: 1, backgroundColor: c.background },
@@ -99,6 +101,8 @@ export function FormInput({
 }) {
   const styles = useAppStyles(makeStyles);
   const { colors, mode } = useAppTheme();
+  const { reveal } = useKeyboardField();
+  const fieldRef = useRef<View>(null);
 
   if (multiline || withVoice) {
     return (
@@ -114,14 +118,15 @@ export function FormInput({
   }
 
   return (
-    <View style={{ gap: 6 }}>
-      <Text style={styles.label}>{label}</Text>
+    <View ref={fieldRef} style={{ gap: 6 }}>
+      {!!label && <Text style={styles.label}>{label}</Text>}
       <TextInput
-        accessibilityLabel={label}
+        accessibilityLabel={label || placeholder}
         placeholder={placeholder}
         style={[styles.input, !!error && { borderColor: colors.danger }]}
         value={value}
         onChangeText={onChangeText}
+        onFocus={() => reveal(fieldRef.current)}
         multiline={false}
         keyboardAppearance={mode}
         placeholderTextColor={colors.placeholder}

@@ -2,9 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -12,6 +10,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { KeyboardSafeModalView } from '@/components/KeyboardAwareContainer';
 import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeContext';
 import { useAuth } from '@/context/AuthContext';
 import {
@@ -209,10 +208,7 @@ export function AttendanceRequestModal({
       animationType="fade"
       onRequestClose={onClose}
     >
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.overlay}
-      >
+      <KeyboardSafeModalView style={styles.overlay}>
         <View style={styles.dialogCard}>
           <ScrollView
             contentContainerStyle={styles.scrollContent}
@@ -386,7 +382,7 @@ export function AttendanceRequestModal({
             </View>
           </ScrollView>
         </View>
-      </KeyboardAvoidingView>
+      </KeyboardSafeModalView>
     </Modal>
   );
 }

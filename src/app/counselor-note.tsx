@@ -1,9 +1,10 @@
 import { useMemo, useRef, useState } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
-import { Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '@/context/AuthContext';
 import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeContext';
+import { KeyboardAwareContainer } from '@/components/KeyboardAwareContainer';
 import { NoteInputWithVoice } from '@/components/NoteInputWithVoice';
 import { AnimatedBackButton } from '@/components/AnimatedBackButton';
 import {
@@ -88,11 +89,7 @@ export default function CounselorNoteScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={{ flex: 1 }}
-      >
-        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <KeyboardAwareContainer contentContainerStyle={styles.content}>
           <View style={styles.header}>
             <AnimatedBackButton
               style={styles.backCircle}
@@ -154,8 +151,7 @@ export default function CounselorNoteScreen() {
               {saving ? 'Saving...' : saved ? 'Saved' : 'Save Consultation Note'}
             </Text>
           </Pressable>
-        </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAwareContainer>
     </SafeAreaView>
   );
 }

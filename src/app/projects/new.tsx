@@ -16,6 +16,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useAppTheme, useAppStyles, AppColors } from '@/context/AppThemeContext';
 import { AnimatedBackButton } from '@/components/AnimatedBackButton';
 import { KeyboardAwareContainer } from '@/components/KeyboardAwareContainer';
+import { NoteInputWithVoice } from '@/components/NoteInputWithVoice';
 import {
   createProject,
   ProjectPriority,
@@ -144,11 +145,9 @@ export default function CreateProjectScreen() {
 
           {/* Description Field */}
           <View style={styles.fieldGroup}>
-            <Text style={styles.fieldLabel}>Description</Text>
-            <TextInput
-              style={[styles.textArea, { color: colors.text, borderColor: colors.border }]}
-              placeholder="Outline project scope, deliverables, requirements, or links..."
-              placeholderTextColor={colors.placeholder}
+            <NoteInputWithVoice
+              label="Description"
+              placeholder="Outline project scope, deliverables, requirements, or links (tap mic to speak)..."
               value={description}
               onChangeText={setDescription}
               multiline

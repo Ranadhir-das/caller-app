@@ -160,27 +160,32 @@ export default function ChatScreen() {
     };
   }, [token, activeChannel?.id]);
 
-  // Android keyboard height listener for edge-to-edge responsiveness
+  // Android keyboard height listener for edge-to-edge responsiveness (handles show + frame resize)
   useEffect(() => {
     if (!Keyboard || typeof Keyboard.addListener !== "function") return;
-    const showSub = Keyboard.addListener(
-      Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow",
-      (e) => {
-        setKeyboardHeight(e.endCoordinates.height);
-        requestAnimationFrame(() => {
-          listRef.current?.scrollToEnd({ animated: true });
-        });
-      }
-    );
-    const hideSub = Keyboard.addListener(
-      Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide",
-      () => {
-        setKeyboardHeight(0);
-      }
-    );
+    const handleShow = (e: { endCoordinates?: { height?: number } }) => {
+      setKeyboardHeight(Math.max(0, Math.round(e?.endCoordinates?.height || 0)));
+      requestAnimationFrame(() => {
+        listRef.current?.scrollToEnd({ animated: true });
+      });
+    };
+    const handleHide = () => {
+      setKeyboardHeight(0);
+    };
+    const subs =
+      Platform.OS === "ios"
+        ? [
+            Keyboard.addListener("keyboardWillShow", handleShow),
+            Keyboard.addListener("keyboardWillChangeFrame", handleShow),
+            Keyboard.addListener("keyboardWillHide", handleHide),
+          ]
+        : [
+            Keyboard.addListener("keyboardDidShow", handleShow),
+            Keyboard.addListener("keyboardDidChangeFrame", handleShow),
+            Keyboard.addListener("keyboardDidHide", handleHide),
+          ];
     return () => {
-      showSub?.remove?.();
-      hideSub?.remove?.();
+      subs.forEach((sub) => sub?.remove?.());
     };
   }, []);
 

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Image,
@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { useAppTheme } from '@/context/AppThemeContext';
+import { useKeyboardField } from '@/components/KeyboardAwareContainer';
 import {
   type ProjectDueDateExtensionRequest,
   type ProjectStatus,
@@ -20,6 +21,7 @@ import {
   type ProjectWorkReportStatus,
   PROJECT_WORK_STATUSES,
   convertHoursMinutesToTotalMinutes,
+  filterSelectableWorkReportProjects,
   formatMinutesToDuration,
   formatProjectDate,
 } from '@/services/projects';
@@ -60,10 +62,18 @@ export function ProjectWorkEntryCard({
   disabled = false,
 }: ProjectWorkEntryCardProps) {
   const { colors, mode } = useAppTheme();
+  const { reveal } = useKeyboardField();
+  const durationRowRef = useRef<View>(null);
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
 
+  // Never offer COMPLETED projects for new work report selection (IT & Video Editor)
+  const selectableProjects = useMemo(
+    () => filterSelectableWorkReportProjects(accessibleProjects),
+    [accessibleProjects],
+  );
+
   const linkedProject = entry.projectId
-    ? accessibleProjects.find((p) => p.id === entry.projectId) || null
+    ? selectableProjects.find((p) => p.id === entry.projectId) || null
     : null;
 
   const totalMinutes = convertHoursMinutesToTotalMinutes(entry.hours, entry.minutes);
@@ -175,7 +185,7 @@ export function ProjectWorkEntryCard({
       <View style={styles.fieldSection}>
         <View style={styles.projectSelectHeader}>
           <Text style={[styles.fieldLabel, { color: colors.text }]}>Project Name *</Text>
-          {accessibleProjects.length > 0 && (
+          {selectableProjects.length > 0 && (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Choose from assigned projects"
@@ -195,8 +205,8 @@ export function ProjectWorkEntryCard({
           value={entry.projectName}
           onChangeText={(val) => {
             onUpdate('projectName', val);
-            // If user types manually, clear projectId unless it matches
-            const matching = accessibleProjects.find(
+            // If user types manually, clear projectId unless it matches an active (non-completed) project
+            const matching = selectableProjects.find(
               (p) => p.title.trim().toLowerCase() === val.trim().toLowerCase(),
             );
             onUpdate('projectId', matching ? matching.id : null);
@@ -215,7 +225,7 @@ export function ProjectWorkEntryCard({
       </View>
 
       {/* ---------------- 2. WORK DURATION (HOURS & MINUTES) ---------------- */}
-      <View style={styles.fieldSection}>
+      <View ref={durationRowRef} style={styles.fieldSection}>
         <Text style={[styles.fieldLabel, { color: colors.text }]}>Work Duration *</Text>
         <View style={styles.durationRow}>
           <View style={styles.durationInputGroup}>
@@ -224,6 +234,7 @@ export function ProjectWorkEntryCard({
               accessibilityLabel={`Project ${index + 1} duration hours`}
               value={entry.hours}
               onChangeText={handleHoursChange}
+              onFocus={() => reveal(durationRowRef.current)}
               placeholder="0"
               placeholderTextColor={colors.placeholder}
               keyboardType="numeric"
@@ -249,6 +260,7 @@ export function ProjectWorkEntryCard({
               accessibilityLabel={`Project ${index + 1} duration minutes`}
               value={entry.minutes}
               onChangeText={handleMinutesChange}
+              onFocus={() => reveal(durationRowRef.current)}
               placeholder="0"
               placeholderTextColor={colors.placeholder}
               keyboardType="numeric"
@@ -520,7 +532,7 @@ export function ProjectWorkEntryCard({
             </View>
 
             <ScrollView style={styles.modalList} contentContainerStyle={{ gap: 8 }}>
-              {accessibleProjects.map((p) => {
+              {selectableProjects.map((p) => {
                 const isSelected = entry.projectId === p.id;
                 return (
                   <Pressable

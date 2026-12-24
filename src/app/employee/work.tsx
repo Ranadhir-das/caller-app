@@ -25,6 +25,7 @@ import {
   type ProjectWorkEntryForm,
   type Project,
   getProjects,
+  filterSelectableWorkReportProjects,
   createEmptyProjectWorkEntry,
   validateAllProjectWorkEntries,
   buildProjectReportPayloadItem,
@@ -65,64 +66,71 @@ export default function MyWorkScreen() {
   const [submitting, setSubmitting] = useState(false);
   const isActionBusy = busy || submitting;
 
-  // Accessible projects list for selection (fetched from backend)
+  // Accessible non-completed projects list for work-report selection (fetched from backend)
   const [accessibleProjects, setAccessibleProjects] = useState<Project[]>([]);
+  const [loadedWorkReportProjects, setLoadedWorkReportProjects] = useState(false);
 
   useEffect(() => {
     let ignore = false;
-    if (token) {
-      getProjects(token)
+    if (token && isProjectWorker) {
+      getProjects(token, { forWorkReport: true })
         .then((res) => {
           if (!ignore && res?.projects) {
-            setAccessibleProjects(res.projects);
+            setAccessibleProjects(filterSelectableWorkReportProjects(res.projects));
+            setLoadedWorkReportProjects(true);
           }
         })
         .catch(() => {
-          // Fallback relies on combinedProjects below
+          // Fallback relies on filtered combinedProjects below
         });
     }
     return () => {
       ignore = true;
     };
-  }, [token]);
+  }, [token, isProjectWorker]);
 
   const refreshAccessibleProjects = useCallback(async () => {
-    if (!token) return;
+    if (!token || !isProjectWorker) return;
     try {
-      const res = await getProjects(token);
+      const res = await getProjects(token, { forWorkReport: true });
       if (res?.projects) {
-        setAccessibleProjects(res.projects);
+        setAccessibleProjects(filterSelectableWorkReportProjects(res.projects));
+        setLoadedWorkReportProjects(true);
       }
     } catch {
-      // Fallback relies on combinedProjects below
+      // Fallback relies on filtered combinedProjects below
     }
-  }, [token]);
+  }, [token, isProjectWorker]);
 
   const combinedProjects = useMemo(() => {
-    if (accessibleProjects.length > 0) return accessibleProjects;
-    return (data?.projects || []).map((p) => ({
-      id: p.id,
-      title: p.title,
-      status: p.status as Project['status'],
-      status_display: p.status_display || PROJECT_STATUS_LABELS[p.status as Project['status']] || p.status,
-      priority: (p.priority || 'MEDIUM') as Project['priority'],
-      priority_display: p.priority_display || 'Medium',
-      due_date: p.due_date,
-      description: p.description,
-      self_created: Boolean(p.self_created),
-      created_at: '',
-      can_request_completion: Boolean(p.can_request_completion),
-      can_request_due_date_extension:
-        typeof p.can_request_due_date_extension === 'boolean'
-          ? p.can_request_due_date_extension
-          : p.status !== 'COMPLETED' && p.status !== 'CANCELLED',
-      is_overdue: Boolean(p.is_overdue),
-      review_comments: '',
-      completion_requested_at: null,
-      pending_due_date_request: p.pending_due_date_request ?? null,
-      latest_due_date_request: p.latest_due_date_request ?? null,
-    }));
-  }, [accessibleProjects, data?.projects]);
+    if (loadedWorkReportProjects) {
+      return filterSelectableWorkReportProjects(accessibleProjects);
+    }
+    return filterSelectableWorkReportProjects(
+      (data?.projects || []).map((p) => ({
+        id: p.id,
+        title: p.title,
+        status: p.status as Project['status'],
+        status_display: p.status_display || PROJECT_STATUS_LABELS[p.status as Project['status']] || p.status,
+        priority: (p.priority || 'MEDIUM') as Project['priority'],
+        priority_display: p.priority_display || 'Medium',
+        due_date: p.due_date,
+        description: p.description,
+        self_created: Boolean(p.self_created),
+        created_at: '',
+        can_request_completion: Boolean(p.can_request_completion),
+        can_request_due_date_extension:
+          typeof p.can_request_due_date_extension === 'boolean'
+            ? p.can_request_due_date_extension
+            : p.status !== 'COMPLETED' && p.status !== 'CANCELLED',
+        is_overdue: Boolean(p.is_overdue),
+        review_comments: '',
+        completion_requested_at: null,
+        pending_due_date_request: p.pending_due_date_request ?? null,
+        latest_due_date_request: p.latest_due_date_request ?? null,
+      })),
+    );
+  }, [loadedWorkReportProjects, accessibleProjects, data?.projects]);
 
   // Check if today's daily report has already been submitted in the workspace snapshot
   const todaySubmittedReport = useMemo(() => {

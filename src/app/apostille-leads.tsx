@@ -24,7 +24,7 @@ export default function ApostilleLeadsScreen() {
     return () => { request.current++; };
   }, [token, user, q, filter, page]));
   if (!canUseApostille(user)) return <SafeAreaView><Text>Apostille access is not available for this account.</Text></SafeAreaView>;
-  return <SafeAreaView style={styles.screen}><ScrollView contentContainerStyle={styles.content}>
+  return <SafeAreaView style={styles.screen}><ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.content}>
     <Pressable onPress={() => router.back()}><Text style={styles.link}>Back</Text></Pressable>
     <Text style={styles.title}>Apostille Leads</Text>
     <Pressable style={styles.button} onPress={() => router.push('/apostille-lead?id=new' as never)}><Text style={styles.buttonText}>+ Add Apostille Lead</Text></Pressable>

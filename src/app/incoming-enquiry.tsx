@@ -2,10 +2,8 @@ import React, { useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -16,6 +14,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import DateTimePicker from '@react-native-community/datetimepicker';
 
 import { AnimatedBackButton } from '@/components/AnimatedBackButton';
+import { KeyboardAwareContainer } from '@/components/KeyboardAwareContainer';
 import { NoteInputWithVoice } from '@/components/NoteInputWithVoice';
 import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeContext';
 import { useAuth } from '@/context/AuthContext';
@@ -285,16 +284,10 @@ export default function IncomingEnquiryScreen() {
         <View style={styles.headerSpacer} />
       </View>
 
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      <KeyboardAwareContainer
+        contentContainerStyle={[styles.scrollContent, { paddingBottom: 88 }]}
+        showsVerticalScrollIndicator={false}
       >
-        <ScrollView
-          contentContainerStyle={[styles.scrollContent, { paddingBottom: 88 }]}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-          showsVerticalScrollIndicator={false}
-        >
         {/* Student Name */}
         <View style={styles.card}>
           <Text style={styles.label}>Student Name *</Text>
@@ -499,8 +492,7 @@ export default function IncomingEnquiryScreen() {
             <Text style={styles.submitButtonText}>Register Enquiry & Save Lead</Text>
           )}
         </Pressable>
-        </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardAwareContainer>
     </SafeAreaView>
   );
 }

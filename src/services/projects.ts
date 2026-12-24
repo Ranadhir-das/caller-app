@@ -104,16 +104,42 @@ export type UpdateProjectStatusPayload = {
   reopen_reason?: string;
 };
 
+export type GetProjectsOptions = {
+  status?: string;
+  forWorkReport?: boolean;
+  excludeCompleted?: boolean;
+};
+
+/**
+ * Exclude completed projects from IT / Video Editor work-report selection lists.
+ */
+export function filterSelectableWorkReportProjects<
+  T extends { status?: ProjectStatus | string | null },
+>(projects: readonly T[]): T[] {
+  return projects.filter(
+    (p) => String(p?.status ?? '').trim().toUpperCase() !== 'COMPLETED',
+  );
+}
+
 /**
  * Fetch list of accessible projects for the authenticated employee.
- * Filterable by optional project status.
+ * Supports optional status filter and `forWorkReport` exclusion of COMPLETED projects.
  */
 export async function getProjects(
   token: string,
-  statusFilter?: string,
+  statusFilterOrOptions?: string | GetProjectsOptions,
   signal?: AbortSignal,
 ): Promise<{ projects: Project[] }> {
-  const query = statusFilter ? `?status=${encodeURIComponent(statusFilter)}` : '';
+  const params = new URLSearchParams();
+  if (typeof statusFilterOrOptions === 'string') {
+    if (statusFilterOrOptions) params.set('status', statusFilterOrOptions);
+  } else if (statusFilterOrOptions) {
+    if (statusFilterOrOptions.status) params.set('status', statusFilterOrOptions.status);
+    if (statusFilterOrOptions.forWorkReport) params.set('for_work_report', '1');
+    if (statusFilterOrOptions.excludeCompleted) params.set('exclude_completed', '1');
+  }
+  const qs = params.toString();
+  const query = qs ? `?${qs}` : '';
   return apiRequest<{ projects: Project[] }>(`/mobile/employee/projects/${query}`, {
     token,
     signal,

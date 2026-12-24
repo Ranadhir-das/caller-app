@@ -578,6 +578,8 @@ export default function EnquiriesScreen() {
           data={items}
           keyExtractor={(item) => String(item.id)}
           renderItem={renderCard}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           contentContainerStyle={styles.listContent}
           refreshControl={
             <RefreshControl

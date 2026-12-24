@@ -4,8 +4,6 @@ import { router, useFocusEffect } from 'expo-router';
 import {
   ActivityIndicator,
   Alert,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -16,6 +14,8 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '@/context/AuthContext';
 import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeContext';
+import { KeyboardAwareContainer, KeyboardSafeModalView } from '@/components/KeyboardAwareContainer';
+import { NoteInputWithVoice } from '@/components/NoteInputWithVoice';
 import { VectorIcon } from '@/components/VectorIcon';
 import {
   COUNSELOR_TEAL,
@@ -206,16 +206,12 @@ export default function CounselorAddLeadScreen() {
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
-        <ScrollView
+      <KeyboardSafeModalView style={{ flex: 1 }}>
+        <KeyboardAwareContainer
           contentContainerStyle={[
             styles.content,
             { paddingBottom: Math.max(insets.bottom, 16) + 88 },
           ]}
-          keyboardShouldPersistTaps="handled"
         >
           {/* Header */}
           <View style={styles.header}>
@@ -474,11 +470,9 @@ export default function CounselorAddLeadScreen() {
 
                 {/* Counselor Notes */}
                 <View style={styles.field}>
-                  <Text style={styles.label}>Notes & Remarks</Text>
-                  <TextInput
-                    style={[styles.input, styles.multilineInput]}
-                    placeholder="Enter any notes, background, or student preferences for the caller..."
-                    placeholderTextColor={colors.muted}
+                  <NoteInputWithVoice
+                    label="Notes & Remarks"
+                    placeholder="Enter any notes, background, or student preferences for the caller (tap mic to speak)..."
                     multiline
                     numberOfLines={3}
                     value={notes}
@@ -571,7 +565,7 @@ export default function CounselorAddLeadScreen() {
               </View>
             )}
           </View>
-        </ScrollView>
+        </KeyboardAwareContainer>
 
         {/* Fixed / Sticky Bottom Bar */}
         <View
@@ -605,7 +599,7 @@ export default function CounselorAddLeadScreen() {
             )}
           </Pressable>
         </View>
-      </KeyboardAvoidingView>
+      </KeyboardSafeModalView>
     </SafeAreaView>
   );
 }

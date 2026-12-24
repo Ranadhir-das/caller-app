@@ -18,6 +18,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useAuth } from '@/context/AuthContext';
 import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeContext';
 import { AnimatedBackButton } from '@/components/AnimatedBackButton';
+import { KeyboardSafeModalView } from '@/components/KeyboardAwareContainer';
 import { WhatsAppModal } from '@/components/WhatsAppModal';
 import {
   COUNSELOR_TEAL,
@@ -432,7 +433,7 @@ export default function CounselorCreatedLeadScreen() {
           if (!submittingReassign) setShowReassignModal(false);
         }}
       >
-        <View style={styles.modalOverlay}>
+        <KeyboardSafeModalView style={styles.modalOverlay}>
           <View
             style={[
               styles.modalSheet,
@@ -570,7 +571,7 @@ export default function CounselorCreatedLeadScreen() {
               </Pressable>
             </View>
           </View>
-        </View>
+        </KeyboardSafeModalView>
       </Modal>
 
       {/* WhatsApp Modal */}

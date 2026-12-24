@@ -6,7 +6,6 @@ import {
   Alert,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -14,6 +13,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AnimatedBackButton } from '@/components/AnimatedBackButton';
+import { KeyboardAwareContainer } from '@/components/KeyboardAwareContainer';
 import { useAuth } from '@/context/AuthContext';
 import { useLeads } from '@/context/LeadContext';
 import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeContext';
@@ -171,9 +171,8 @@ export default function DirectDialerScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
-      <ScrollView
+      <KeyboardAwareContainer
         contentContainerStyle={styles.scrollContent}
-        keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
         {/* Top Header */}
@@ -428,7 +427,7 @@ export default function DirectDialerScreen() {
             )}
           </View>
         </View>
-      </ScrollView>
+      </KeyboardAwareContainer>
     </SafeAreaView>
   );
 }

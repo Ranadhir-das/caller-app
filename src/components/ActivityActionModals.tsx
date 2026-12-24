@@ -11,6 +11,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { useAppTheme, useAppStyles, type AppColors } from '@/context/AppThemeContext';
+import { KeyboardSafeModalView } from '@/components/KeyboardAwareContainer';
 import { type ActivityCategory, type BreakReasonConfig } from '@/services/activity';
 import { formatDuration } from '@/context/ActivityContext';
 
@@ -75,7 +76,7 @@ export function PauseModal({
       animationType="fade"
       onRequestClose={onClose}
     >
-      <View style={styles.overlay}>
+      <KeyboardSafeModalView style={styles.overlay}>
         <View style={styles.dialogCard}>
           <Text style={styles.dialogTitle}>Take a Break</Text>
           <Text style={styles.dialogSubtitle}>
@@ -195,7 +196,7 @@ export function PauseModal({
             </Pressable>
           </View>
         </View>
-      </View>
+      </KeyboardSafeModalView>
     </Modal>
   );
 }
@@ -262,7 +263,7 @@ export function SwitchCategoryModal({
       animationType="fade"
       onRequestClose={onClose}
     >
-      <View style={styles.overlay}>
+      <KeyboardSafeModalView style={styles.overlay}>
         <View style={styles.dialogCard}>
           <Text style={styles.dialogTitle}>Switch Activity</Text>
           <Text style={styles.dialogSubtitle}>
@@ -382,7 +383,7 @@ export function SwitchCategoryModal({
             </Pressable>
           </View>
         </View>
-      </View>
+      </KeyboardSafeModalView>
     </Modal>
   );
 }
@@ -439,7 +440,7 @@ export function EndShiftModal({
       animationType="fade"
       onRequestClose={onClose}
     >
-      <View style={styles.overlay}>
+      <KeyboardSafeModalView style={styles.overlay}>
         <View style={styles.dialogCard}>
           <Text style={[styles.dialogTitle, { color: colors.danger }]}>
             End Today's Shift?
@@ -563,7 +564,7 @@ export function EndShiftModal({
             </Pressable>
           </View>
         </View>
-      </View>
+      </KeyboardSafeModalView>
     </Modal>
   );
 }
