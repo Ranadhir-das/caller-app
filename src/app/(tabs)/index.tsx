@@ -295,6 +295,26 @@ export default function HomeScreen() {
             <Text style={styles.enquiryWidgetArrow}>›</Text>
           </View>
         </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Open institute fee structures directory"
+          style={styles.enquiryWidgetCard}
+          onPress={() => router.push('/fee-structures' as never)}
+        >
+          <View style={styles.enquiryWidgetIconWrap}>
+            <Text style={styles.enquiryWidgetIcon}>🏛️</Text>
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.enquiryWidgetTitle}>Institute Fee Structures</Text>
+            <Text style={styles.enquiryWidgetSub}>
+              Country → Institute → Course fee sheets (JPEG &amp; PDF)
+            </Text>
+          </View>
+          <View style={styles.enquiryWidgetRight}>
+            <Text style={styles.enquiryWidgetArrow}>›</Text>
+          </View>
+        </Pressable>
       </View>
 
       <View style={styles.section}>

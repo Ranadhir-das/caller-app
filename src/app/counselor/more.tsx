@@ -71,6 +71,7 @@ export default function CounselorMoreScreen() {
         </Pressable>
 
         {([
+          ['Institute Fee Structures', 'Country → Institute → Course fee sheets', '/fee-structures', 'admission'],
           ['Employee Quizzes', 'Assigned tests, AI exams & leaderboard', '/quizzes', 'award'],
           ['Work Activity & Sessions', 'Track work sessions, breaks and hours', '/activity', 'clock'],
           ['Employee workspace', 'Attendance, leave and daily work', '/employee', 'briefcase'],

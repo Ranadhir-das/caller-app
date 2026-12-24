@@ -249,6 +249,21 @@ export function AdminSidebarModal({ visible, onClose }: AdminSidebarModalProps) 
               },
             } as never),
         },
+        {
+          id: 'fee-structures',
+          title: 'Institute Fee Structures',
+          subtitle: 'Upload & manage country/institute fees',
+          icon: 'admission',
+          onPress: () =>
+            router.push({
+              pathname: '/admin/view',
+              params: {
+                path: '/fee-structures/',
+                title: 'Institute Fee Structures',
+                subtitle: 'Country → Institute → Course fee sheets',
+              },
+            } as never),
+        },
       ],
     },
     {

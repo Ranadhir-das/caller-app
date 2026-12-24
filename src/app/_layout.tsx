@@ -75,6 +75,7 @@ function AuthRedirect() {
       '/quizzes',
       '/quizzes/take',
       '/quizzes/result',
+      '/fee-structures',
     ];
     const isEmployeePath = employeeRoutes.includes(pathname) || pathname.startsWith('/projects') || pathname.startsWith('/quizzes');
     const canCaller = isCallerCapable(user) && !user.needs_onboarding;
@@ -165,6 +166,7 @@ function AppNavigator() {
           <Stack.Screen name="activity" />
           <Stack.Screen name="points-breakup" />
           <Stack.Screen name="performance" />
+          <Stack.Screen name="fee-structures" />
         </Stack.Protected>
         <Stack.Protected guard={isAdminCapable(user) && !user?.needs_onboarding}>
           <Stack.Screen name="admin" />
