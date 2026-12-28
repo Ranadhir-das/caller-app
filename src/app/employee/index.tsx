@@ -10,7 +10,7 @@ import { useEmployeeWorkspace } from '@/context/EmployeeWorkspaceContext';
 import { makeStyles } from '@/components/employee/shared';
 import { useNotificationUnreadCount } from '@/hooks/useNotificationUnreadCount';
 import { unreadBadge } from '@/services/notificationCenter';
-import { isCallerCapable, isCounselorCapable, isDualRole, isProjectWorker } from '@/services/capabilities';
+import { canAccessFeeStructures, isCallerCapable, isCounselorCapable, isDualRole, isProjectWorker } from '@/services/capabilities';
 
 export default function EmployeeHomeScreen() {
   const { user } = useAuth();
@@ -155,11 +155,13 @@ export default function EmployeeHomeScreen() {
               <Text style={styles.actionTitle}>Notifications{unread ? ` (${unreadBadge(unread)})` : ''}</Text>
               <Text style={styles.actionSubtitle}>Team updates</Text>
             </Pressable>
-            <Pressable accessibilityRole="button" style={({ pressed }) => [styles.actionCard, pressed && styles.actionCardPressed]} onPress={() => router.push('/fee-structures' as never)}>
-              <View style={styles.actionIcon}><Text style={styles.actionIconText}>🏛️</Text></View>
-              <Text style={styles.actionTitle}>Fee Structures</Text>
-              <Text style={styles.actionSubtitle}>Institute fees</Text>
-            </Pressable>
+            {canAccessFeeStructures(user) && (
+              <Pressable accessibilityRole="button" style={({ pressed }) => [styles.actionCard, pressed && styles.actionCardPressed]} onPress={() => router.push('/fee-structures' as never)}>
+                <View style={styles.actionIcon}><Text style={styles.actionIconText}>🏛️</Text></View>
+                <Text style={styles.actionTitle}>Fee Structures</Text>
+                <Text style={styles.actionSubtitle}>Institute fees</Text>
+              </Pressable>
+            )}
             <Pressable accessibilityRole="button" style={({ pressed }) => [styles.actionCard, pressed && styles.actionCardPressed]} onPress={() => router.push('/quizzes' as never)}>
               <View style={styles.actionIcon}><Text style={styles.actionIconText}>🧠</Text></View>
               <Text style={styles.actionTitle}>Quizzes</Text>

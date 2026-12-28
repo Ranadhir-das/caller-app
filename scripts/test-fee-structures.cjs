@@ -332,10 +332,25 @@ test('static audit: fee-structures.tsx uses responsive layout, local file previe
 
   assert.match(layout, /['"]\/fee-structures['"]/);
   assert.match(layout, /<Stack\.Screen name="fee-structures"\s*\/>/);
+  assert.match(layout, /canAccessFeeStructures\(user\)/);
   assert.match(callerMore, /\/fee-structures/);
   assert.match(callerHome, /\/fee-structures/);
   assert.match(counselorMore, /\/fee-structures/);
+  assert.match(empHome, /canAccessFeeStructures\(user\)/);
   assert.match(empHome, /\/fee-structures/);
+
+  // Role capability check: IT and Video Editor must NOT see Fee Structures
+  const capMod = loadTsModule('src/services/capabilities.ts');
+  assert.equal(capMod.canAccessFeeStructures({ role: 'IT' }), false);
+  assert.equal(capMod.canAccessFeeStructures({ role: 'it' }), false);
+  assert.equal(capMod.canAccessFeeStructures({ role: 'VIDEO_EDITOR' }), false);
+  assert.equal(capMod.canAccessFeeStructures({ role: 'video_editor' }), false);
+  assert.equal(capMod.canAccessFeeStructures(null), false);
+  assert.equal(capMod.canAccessFeeStructures({ role: 'CALLER' }), true);
+  assert.equal(capMod.canAccessFeeStructures({ role: 'COUNSELOR' }), true);
+  assert.equal(capMod.canAccessFeeStructures({ role: 'ADMIN' }), true);
+  assert.equal(capMod.canAccessFeeStructures({ role: 'SUPER_ADMIN' }), true);
+  assert.equal(capMod.canAccessFeeStructures({ role: 'MANAGER' }), true);
 
   // Responsive + local preview + PDF rendering + Share checks
   assert.match(screen, /useWindowDimensions/);

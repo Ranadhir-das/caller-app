@@ -88,3 +88,12 @@ export function isAdminCapable(user?: CapabilityUser | null): boolean {
   const role = (user.role || '').toUpperCase();
   return role === 'ADMIN' || role === 'SUPER_ADMIN' || role === 'MANAGER';
 }
+
+/** Determine if a user should see and access the Institute Fee Structures directory.
+ *  Hidden for IT and Video Editor roles.
+ */
+export function canAccessFeeStructures(user?: CapabilityUser | null): boolean {
+  if (!user) return false;
+  const role = (user.role || '').toUpperCase();
+  return role !== 'IT' && role !== 'VIDEO_EDITOR';
+}

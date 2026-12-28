@@ -34,7 +34,7 @@ import { EmployeeWorkspaceProvider } from '@/context/EmployeeWorkspaceContext';
 import { DialerSessionProvider } from '@/context/DialerSessionContext';
 import { LeadProvider } from '@/context/LeadContext';
 import { ADMIN_ROUTES, COUNSELOR_ROUTES, isCounselor } from '@/services/counselor';
-import { isCallerCapable, isCounselorCapable, isDualRole, isAdminCapable } from '@/services/capabilities';
+import { canAccessFeeStructures, isCallerCapable, isCounselorCapable, isDualRole, isAdminCapable } from '@/services/capabilities';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -75,9 +75,18 @@ function AuthRedirect() {
       '/quizzes',
       '/quizzes/take',
       '/quizzes/result',
-      '/fee-structures',
     ];
-    const isEmployeePath = employeeRoutes.includes(pathname) || pathname.startsWith('/projects') || pathname.startsWith('/quizzes');
+    const canFeeStructures = canAccessFeeStructures(user);
+    if (pathname === '/fee-structures' && !canFeeStructures) {
+      router.replace('/employee' as never);
+      return;
+    }
+
+    const isEmployeePath =
+      employeeRoutes.includes(pathname) ||
+      pathname.startsWith('/projects') ||
+      pathname.startsWith('/quizzes') ||
+      (pathname === '/fee-structures' && canFeeStructures);
     const canCaller = isCallerCapable(user) && !user.needs_onboarding;
     const canCounselor = isCounselorCapable(user) && !user.needs_onboarding;
     const canAdmin = isAdminCapable(user) && !user.needs_onboarding;
@@ -166,6 +175,8 @@ function AppNavigator() {
           <Stack.Screen name="activity" />
           <Stack.Screen name="points-breakup" />
           <Stack.Screen name="performance" />
+        </Stack.Protected>
+        <Stack.Protected guard={!!user && canAccessFeeStructures(user)}>
           <Stack.Screen name="fee-structures" />
         </Stack.Protected>
         <Stack.Protected guard={isAdminCapable(user) && !user?.needs_onboarding}>
