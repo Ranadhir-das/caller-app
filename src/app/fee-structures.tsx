@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
-  Dimensions,
   Image,
   Modal,
   Pressable,
@@ -12,6 +11,7 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
@@ -19,18 +19,22 @@ import { AnimatedBackButton } from '@/components/AnimatedBackButton';
 import { KeyboardAwareContainer } from '@/components/KeyboardAwareContainer';
 import { useAuth } from '@/context/AuthContext';
 import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeContext';
-import { cleanupNoticeAttachmentCache } from '@/services/noticeAttachments';
 import {
-  feeStructureImageSource,
+  cleanupFeeStructureCache,
+  computeResponsiveMediaHeight,
+  ensureFeeStructureLocalFile,
   fetchFeeStructureCatalog,
   filterInstitutesByQuery,
   formatFileSize,
   isPdfFeeItem,
   openFeeStructureFile,
+  renderCachedPdfPages,
   searchFeeCatalog,
+  shareFeeStructureFile,
   type FeeCountryGroup,
   type FeeInstituteGroup,
   type FeeStructureItem,
+  type RenderedPdfPage,
 } from '@/services/feeStructures';
 
 function formatUpdatedDate(iso: string | null): string {
@@ -40,10 +44,43 @@ function formatUpdatedDate(iso: string | null): string {
   return d.toLocaleDateString(undefined, { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
+type PreviewState = {
+  feeId: number | null;
+  status: 'idle' | 'loading' | 'ready' | 'error';
+  localUri: string | null;
+  naturalWidth: number;
+  naturalHeight: number;
+  pdfPages: RenderedPdfPage[];
+  pdfTotalPages: number;
+  errorMessage: string | null;
+};
+
+const INITIAL_PREVIEW: PreviewState = {
+  feeId: null,
+  status: 'idle',
+  localUri: null,
+  naturalWidth: 0,
+  naturalHeight: 0,
+  pdfPages: [],
+  pdfTotalPages: 0,
+  errorMessage: null,
+};
+
 export default function FeeStructuresScreen() {
   const { token } = useAuth();
   const { colors } = useAppTheme();
   const styles = useAppStyles(createStyles);
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+
+  const isCompact = windowWidth < 360;
+  const horizontalPad = isCompact ? 12 : 16;
+  const countryColumns = windowWidth >= 700 ? 3 : windowWidth >= 340 ? 2 : 1;
+  const countryGridGap = 10;
+  const countryCardWidth = Math.floor(
+    (windowWidth - horizontalPad * 2 - countryGridGap * (countryColumns - 1)) / countryColumns,
+  );
+  // Inner width available inside the viewer card for full-bleed responsive image & PDF pages
+  const previewContentWidth = Math.max(220, windowWidth - horizontalPad * 2 - (isCompact ? 24 : 32));
 
   const [countries, setCountries] = useState<FeeCountryGroup[]>([]);
   const [totals, setTotals] = useState({ countries: 0, institutes: 0, fees: 0 });
@@ -58,17 +95,21 @@ export default function FeeStructuresScreen() {
   const [selectedInstituteId, setSelectedInstituteId] = useState<number | null>(null);
   const [selectedFeeId, setSelectedFeeId] = useState<number | null>(null);
 
+  const [preview, setPreview] = useState<PreviewState>(INITIAL_PREVIEW);
+  const [previewReloadKey, setPreviewReloadKey] = useState(0);
+  const [sharingFeeId, setSharingFeeId] = useState<number | null>(null);
   const [openingFeeId, setOpeningFeeId] = useState<number | null>(null);
-  const [imageLoading, setImageLoading] = useState(false);
-  const [imageError, setImageError] = useState(false);
-  const [lightboxVisible, setLightboxVisible] = useState(false);
+  const [lightboxState, setLightboxState] = useState<{ visible: boolean; pageIndex: number }>({
+    visible: false,
+    pageIndex: 0,
+  });
 
-  const fileControllerRef = useRef<AbortController | null>(null);
+  const actionControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
-    fileControllerRef.current = controller;
-    void cleanupNoticeAttachmentCache();
+    actionControllerRef.current = controller;
+    void cleanupFeeStructureCache();
     return () => controller.abort();
   }, [token]);
 
@@ -95,7 +136,10 @@ export default function FeeStructuresScreen() {
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
-    loadCatalog().finally(() => setRefreshing(false));
+    loadCatalog().finally(() => {
+      setRefreshing(false);
+      setPreviewReloadKey((k) => k + 1);
+    });
   }, [loadCatalog]);
 
   const selectedCountry: FeeCountryGroup | null = useMemo(() => {
@@ -117,10 +161,100 @@ export default function FeeStructuresScreen() {
     return selectedInstitute.courses[0] ?? null;
   }, [selectedInstitute, selectedFeeId]);
 
+  // Download selected fee structure to authenticated local cache and prepare inline preview
+  // (measures natural image aspect ratio for JPEGs/PNGs, or renders crisp PDF pages natively).
   useEffect(() => {
-    setImageError(false);
-    setImageLoading(Boolean(selectedFee && !isPdfFeeItem(selectedFee)));
-  }, [selectedFee?.id]);
+    if (!selectedFee || !token) {
+      setPreview(INITIAL_PREVIEW);
+      return;
+    }
+
+    const controller = new AbortController();
+    let active = true;
+
+    setPreview({
+      feeId: selectedFee.id,
+      status: 'loading',
+      localUri: null,
+      naturalWidth: 0,
+      naturalHeight: 0,
+      pdfPages: [],
+      pdfTotalPages: 0,
+      errorMessage: null,
+    });
+
+    (async () => {
+      try {
+        const localUri = await ensureFeeStructureLocalFile(selectedFee, token, controller.signal);
+        if (!active || controller.signal.aborted) return;
+
+        if (isPdfFeeItem(selectedFee)) {
+          let pdfPages: RenderedPdfPage[] = [];
+          let pdfTotalPages = 0;
+          try {
+            const targetPx = Math.min(1400, Math.max(900, Math.round(previewContentWidth * 2.5)));
+            const rendered = await renderCachedPdfPages(localUri, targetPx, 15);
+            if (rendered && rendered.pages.length > 0) {
+              pdfPages = rendered.pages;
+              pdfTotalPages = rendered.pageCount;
+            }
+          } catch {
+            // Fall back cleanly to external PDF open button if PDF is encrypted/unsupported.
+          }
+          if (!active || controller.signal.aborted) return;
+          setPreview({
+            feeId: selectedFee.id,
+            status: 'ready',
+            localUri,
+            naturalWidth: 0,
+            naturalHeight: 0,
+            pdfPages,
+            pdfTotalPages,
+            errorMessage: null,
+          });
+        } else {
+          const dims = await new Promise<{ width: number; height: number }>((resolve) => {
+            Image.getSize(
+              localUri,
+              (w, h) => resolve({ width: w, height: h }),
+              () => resolve({ width: 0, height: 0 }),
+            );
+          });
+          if (!active || controller.signal.aborted) return;
+          setPreview({
+            feeId: selectedFee.id,
+            status: 'ready',
+            localUri,
+            naturalWidth: dims.width,
+            naturalHeight: dims.height,
+            pdfPages: [],
+            pdfTotalPages: 0,
+            errorMessage: null,
+          });
+        }
+      } catch (err) {
+        if (!active || controller.signal.aborted) return;
+        setPreview({
+          feeId: selectedFee.id,
+          status: 'error',
+          localUri: null,
+          naturalWidth: 0,
+          naturalHeight: 0,
+          pdfPages: [],
+          pdfTotalPages: 0,
+          errorMessage:
+            err instanceof Error
+              ? err.message
+              : 'Unable to load preview. Tap Retry or open in your device viewer.',
+        });
+      }
+    })();
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [selectedFee?.id, selectedFee?.updated_at, selectedFee?.file_size, token, previewReloadKey]);
 
   const searchHits = useMemo(
     () => searchFeeCatalog(countries, globalQuery),
@@ -143,7 +277,6 @@ export default function FeeStructuresScreen() {
 
   const handleSelectInstitute = (inst: FeeInstituteGroup) => {
     setSelectedInstituteId(inst.id);
-    // Auto-select the first course so single-course institutes display the fee sheet immediately
     setSelectedFeeId(inst.courses[0]?.id ?? null);
   };
 
@@ -173,6 +306,28 @@ export default function FeeStructuresScreen() {
     router.back();
   };
 
+  const handleShareFeeSheet = async (item: FeeStructureItem) => {
+    if (!token) {
+      Alert.alert('Sign in required', 'Please sign in again to share this fee structure.');
+      return;
+    }
+    if (sharingFeeId === item.id) return;
+    setSharingFeeId(item.id);
+    try {
+      const cachedUri = preview.feeId === item.id ? preview.localUri : null;
+      await shareFeeStructureFile(item, token, cachedUri, actionControllerRef.current?.signal);
+    } catch (err) {
+      if (!actionControllerRef.current?.signal.aborted) {
+        Alert.alert(
+          'Unable to share',
+          err instanceof Error ? err.message : 'Could not share this fee structure file.',
+        );
+      }
+    } finally {
+      setSharingFeeId((prev) => (prev === item.id ? null : prev));
+    }
+  };
+
   const handleOpenExternalFile = async (item: FeeStructureItem) => {
     if (!token) {
       Alert.alert('Sign in required', 'Please sign in again to open this fee structure.');
@@ -181,9 +336,10 @@ export default function FeeStructuresScreen() {
     if (openingFeeId === item.id) return;
     setOpeningFeeId(item.id);
     try {
-      await openFeeStructureFile(item, token, fileControllerRef.current?.signal);
+      const cachedUri = preview.feeId === item.id ? preview.localUri : null;
+      await openFeeStructureFile(item, token, cachedUri, actionControllerRef.current?.signal);
     } catch (err) {
-      if (!fileControllerRef.current?.signal.aborted) {
+      if (!actionControllerRef.current?.signal.aborted) {
         Alert.alert(
           'Unable to open file',
           err instanceof Error ? err.message : 'Could not open this fee structure document.',
@@ -194,15 +350,51 @@ export default function FeeStructuresScreen() {
     }
   };
 
-  const screenDims = Dimensions.get('window');
+  // Build unified lightbox slides (single high-res image OR all rendered PDF pages)
+  const lightboxSlides = useMemo(() => {
+    if (!selectedFee || preview.feeId !== selectedFee.id || preview.status !== 'ready') return [];
+    if (isPdfFeeItem(selectedFee)) {
+      return preview.pdfPages.map((p) => ({
+        uri: p.uri,
+        label: `Page ${p.pageNumber} of ${preview.pdfTotalPages || preview.pdfPages.length}`,
+      }));
+    }
+    if (preview.localUri) {
+      return [{ uri: preview.localUri, label: selectedFee.original_filename }];
+    }
+    return [];
+  }, [selectedFee, preview]);
+
+  const openLightbox = (pageIndex = 0) => {
+    if (lightboxSlides.length === 0) {
+      if (selectedFee) void handleOpenExternalFile(selectedFee);
+      return;
+    }
+    setLightboxState({
+      visible: true,
+      pageIndex: Math.max(0, Math.min(pageIndex, lightboxSlides.length - 1)),
+    });
+  };
+
+  const activeLightboxSlide = lightboxSlides[lightboxState.pageIndex] ?? lightboxSlides[0] ?? null;
+  const fullImageDisplayHeight = computeResponsiveMediaHeight(
+    preview.naturalWidth,
+    preview.naturalHeight,
+    previewContentWidth,
+    220,
+    1400,
+  );
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
-      {/* Top Header */}
-      <View style={styles.header}>
+      {/* Responsive Top Header */}
+      <View style={[styles.header, { paddingHorizontal: horizontalPad }]}>
         <AnimatedBackButton onPress={handleBackNavigation} />
         <View style={styles.headerTextCol}>
-          <Text style={styles.headerTitle} numberOfLines={1}>
+          <Text
+            style={[styles.headerTitle, isCompact && { fontSize: 16.5 }]}
+            numberOfLines={1}
+          >
             Institute Fee Structures
           </Text>
           <Text style={styles.headerSub} numberOfLines={1}>
@@ -222,7 +414,10 @@ export default function FeeStructuresScreen() {
       </View>
 
       <KeyboardAwareContainer
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[
+          styles.scrollContent,
+          { paddingHorizontal: horizontalPad, paddingTop: 12 },
+        ]}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
@@ -232,18 +427,20 @@ export default function FeeStructuresScreen() {
           />
         }
       >
-        {/* Instant Global Search */}
+        {/* Clean Single-Line Search Bar (never clips placeholder) */}
         <View style={styles.searchBox}>
           <Text style={styles.searchIcon}>🔍</Text>
           <TextInput
             value={globalQuery}
             onChangeText={setGlobalQuery}
-            placeholder="Search country, institute, city, or course (e.g. MBBS)..."
+            placeholder="Search country, institute, or course..."
             placeholderTextColor={colors.placeholder}
             style={styles.searchInput}
             returnKeyType="search"
             autoCapitalize="none"
             autoCorrect={false}
+            multiline={false}
+            numberOfLines={1}
           />
           {globalQuery.length > 0 && (
             <Pressable
@@ -258,9 +455,14 @@ export default function FeeStructuresScreen() {
           )}
         </View>
 
-        {/* Stepper Breadcrumb (hidden during active global search) */}
+        {/* Responsive Horizontal Breadcrumb Trail (never crushes long names) */}
         {globalQuery.trim().length === 0 && (
-          <View style={styles.stepperCard}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.stepperScroll}
+            style={styles.stepperOuter}
+          >
             <Pressable
               accessibilityRole="button"
               onPress={() => {
@@ -272,10 +474,7 @@ export default function FeeStructuresScreen() {
               style={[styles.stepPill, currentStep === 1 && styles.stepPillActive]}
             >
               <Text style={[styles.stepNum, currentStep === 1 && styles.stepNumActive]}>1</Text>
-              <Text
-                style={[styles.stepLabel, currentStep === 1 && styles.stepLabelActive]}
-                numberOfLines={1}
-              >
+              <Text style={[styles.stepLabel, currentStep === 1 && styles.stepLabelActive]}>
                 {selectedCountry ? selectedCountry.name : 'Country'}
               </Text>
             </Pressable>
@@ -301,7 +500,11 @@ export default function FeeStructuresScreen() {
                 style={[styles.stepLabel, currentStep === 2 && styles.stepLabelActive]}
                 numberOfLines={1}
               >
-                {selectedInstitute ? selectedInstitute.name : 'Institute'}
+                {selectedInstitute
+                  ? selectedInstitute.name.length > 26
+                    ? `${selectedInstitute.name.slice(0, 25)}…`
+                    : selectedInstitute.name
+                  : 'Institute'}
               </Text>
             </Pressable>
 
@@ -315,17 +518,14 @@ export default function FeeStructuresScreen() {
               ]}
             >
               <Text style={[styles.stepNum, currentStep === 3 && styles.stepNumActive]}>3</Text>
-              <Text
-                style={[styles.stepLabel, currentStep === 3 && styles.stepLabelActive]}
-                numberOfLines={1}
-              >
+              <Text style={[styles.stepLabel, currentStep === 3 && styles.stepLabelActive]}>
                 {selectedFee ? selectedFee.course_name : 'Course'}
               </Text>
             </View>
-          </View>
+          </ScrollView>
         )}
 
-        {/* Loading / Error State */}
+        {/* Loading / Error / Empty States */}
         {loading ? (
           <View style={styles.centerBox}>
             <ActivityIndicator size="large" color={colors.primary} />
@@ -336,7 +536,7 @@ export default function FeeStructuresScreen() {
             <Text style={styles.emptyIcon}>⚠️</Text>
             <Text style={styles.emptyTitle}>Could not load fee directory</Text>
             <Text style={styles.emptySub}>{error}</Text>
-            <Pressable style={styles.primaryBtn} onPress={onRefresh}>
+            <Pressable style={[styles.primaryBtn, styles.fullWidthBtn]} onPress={onRefresh}>
               <Text style={styles.primaryBtnText}>Try Again</Text>
             </Pressable>
           </View>
@@ -346,7 +546,7 @@ export default function FeeStructuresScreen() {
             <Text style={styles.emptyTitle}>No fee structures uploaded yet</Text>
             <Text style={styles.emptySub}>
               Once Admin uploads institute fee sheets (JPEG or PDF) in Vaani CRM, they will appear
-              here automatically by Country → Institute → Course.
+              here by Country → Institute → Course.
             </Text>
           </View>
         ) : globalQuery.trim().length > 0 ? (
@@ -358,9 +558,11 @@ export default function FeeStructuresScreen() {
             {searchHits.length === 0 ? (
               <View style={styles.emptyCard}>
                 <Text style={styles.emptyIcon}>🔎</Text>
-                <Text style={styles.emptyTitle}>No matches for &ldquo;{globalQuery.trim()}&rdquo;</Text>
+                <Text style={styles.emptyTitle}>
+                  No matches for &ldquo;{globalQuery.trim()}&rdquo;
+                </Text>
                 <Text style={styles.emptySub}>
-                  Try searching by country name, university name, city, or course (like MBBS or MBA).
+                  Try searching by country name, college name, city, or course (like MBBS or MBA).
                 </Text>
               </View>
             ) : (
@@ -373,16 +575,26 @@ export default function FeeStructuresScreen() {
                     onPress={() => handleJumpToSearchHit(country, institute, fee)}
                     style={({ pressed }) => [styles.listCard, pressed && styles.pressed]}
                   >
-                    <View style={[styles.typeBadgeIcon, pdf ? styles.pdfBadgeBg : styles.imgBadgeBg]}>
-                      <Text style={[styles.typeBadgeText, pdf ? styles.pdfBadgeTxt : styles.imgBadgeTxt]}>
+                    <View
+                      style={[
+                        styles.typeBadgeIcon,
+                        pdf ? styles.pdfBadgeBg : styles.imgBadgeBg,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.typeBadgeText,
+                          pdf ? styles.pdfBadgeTxt : styles.imgBadgeTxt,
+                        ]}
+                      >
                         {pdf ? 'PDF' : 'IMG'}
                       </Text>
                     </View>
-                    <View style={{ flex: 1 }}>
+                    <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={styles.cardTitle} numberOfLines={2}>
                         {institute.name}
                       </Text>
-                      <Text style={styles.cardSub} numberOfLines={1}>
+                      <Text style={styles.cardSub} numberOfLines={2}>
                         {country.name}
                         {institute.city ? ` · ${institute.city}` : ''} · {fee.course_name}
                         {fee.academic_year ? ` (${fee.academic_year})` : ''}
@@ -398,14 +610,18 @@ export default function FeeStructuresScreen() {
           /* STEP 1: SELECT COUNTRY */
           <View style={styles.section}>
             <Text style={styles.sectionHeader}>STEP 1 · SELECT COUNTRY</Text>
-            <View style={styles.countryGrid}>
+            <View style={[styles.countryGrid, { gap: countryGridGap }]}>
               {countries.map((country) => (
                 <Pressable
                   key={country.id}
                   accessibilityRole="button"
                   accessibilityLabel={`Select ${country.name}`}
                   onPress={() => handleSelectCountry(country)}
-                  style={({ pressed }) => [styles.countryCard, pressed && styles.pressed]}
+                  style={({ pressed }) => [
+                    styles.countryCard,
+                    { width: countryCardWidth },
+                    pressed && styles.pressed,
+                  ]}
                 >
                   <View style={styles.countryCardTop}>
                     <View style={styles.countryCodeChip}>
@@ -418,7 +634,7 @@ export default function FeeStructuresScreen() {
                   <Text style={styles.countryName} numberOfLines={2}>
                     {country.name}
                   </Text>
-                  <Text style={styles.countryMeta}>
+                  <Text style={styles.countryMeta} numberOfLines={2}>
                     {country.institute_count}{' '}
                     {country.institute_count === 1 ? 'institute' : 'institutes'} ·{' '}
                     {country.fee_count} {country.fee_count === 1 ? 'sheet' : 'sheets'}
@@ -428,12 +644,15 @@ export default function FeeStructuresScreen() {
             </View>
           </View>
         ) : currentStep === 2 && selectedCountry ? (
-          /* STEP 2: SELECT INSTITUTE INSIDE COUNTRY */
+          /* STEP 2: SELECT INSTITUTE */
           <View style={styles.section}>
             <View style={styles.stepTitleRow}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.sectionHeader}>
-                  STEP 2 · SELECT INSTITUTE IN {selectedCountry.name.toUpperCase()}
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.sectionHeader} numberOfLines={2}>
+                  STEP 2 · {selectedCountry.name.toUpperCase()}
+                </Text>
+                <Text style={styles.instSubheading}>
+                  Choose an institute to view fee sheets
                 </Text>
               </View>
               <Pressable
@@ -453,11 +672,12 @@ export default function FeeStructuresScreen() {
                 <TextInput
                   value={instituteFilter}
                   onChangeText={setInstituteFilter}
-                  placeholder={`Filter institutes in ${selectedCountry.name}...`}
+                  placeholder={`Filter in ${selectedCountry.name}...`}
                   placeholderTextColor={colors.placeholder}
                   style={styles.inlineFilterInput}
                   autoCapitalize="none"
                   autoCorrect={false}
+                  multiline={false}
                 />
                 {instituteFilter.length > 0 && (
                   <Pressable onPress={() => setInstituteFilter('')} hitSlop={8}>
@@ -486,7 +706,7 @@ export default function FeeStructuresScreen() {
                     <View style={styles.instituteIconBox}>
                       <Text style={styles.instituteIconTxt}>🏛️</Text>
                     </View>
-                    <View style={{ flex: 1 }}>
+                    <View style={{ flex: 1, minWidth: 0 }}>
                       <Text style={styles.cardTitle}>{inst.name}</Text>
                       <Text style={styles.cardSub}>
                         {inst.city ? `${inst.city} · ` : ''}
@@ -517,12 +737,14 @@ export default function FeeStructuresScreen() {
             )}
           </View>
         ) : selectedCountry && selectedInstitute ? (
-          /* STEP 3: SELECT COURSE & VIEW FEE STRUCTURE DOCUMENT */
+          /* STEP 3: COURSE SELECTOR + FULL RESPONSIVE DOCUMENT PREVIEW + SHARE */
           <View style={styles.section}>
             <View style={styles.stepTitleRow}>
-              <View style={{ flex: 1 }}>
+              <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.sectionHeader}>STEP 3 · SELECT COURSE</Text>
-                <Text style={styles.instHeading}>{selectedInstitute.name}</Text>
+                <Text style={[styles.instHeading, isCompact && { fontSize: 18 }]}>
+                  {selectedInstitute.name}
+                </Text>
                 <Text style={styles.instSubheading}>
                   {selectedCountry.name}
                   {selectedInstitute.city ? ` · ${selectedInstitute.city}` : ''}
@@ -536,12 +758,16 @@ export default function FeeStructuresScreen() {
                 }}
                 style={styles.changeLinkBtn}
               >
-                <Text style={styles.changeLinkText}>Change Institute</Text>
+                <Text style={styles.changeLinkText}>Change</Text>
               </Pressable>
             </View>
 
             {/* Course Selector Pills */}
-            <View style={styles.coursePickerWrap}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.coursePickerScroll}
+            >
               {selectedInstitute.courses.map((courseItem) => {
                 const active = selectedFee?.id === courseItem.id;
                 const pdf = isPdfFeeItem(courseItem);
@@ -558,16 +784,16 @@ export default function FeeStructuresScreen() {
                       {courseItem.academic_year ? ` (${courseItem.academic_year})` : ''}
                     </Text>
                     <Text style={[styles.courseChipKind, active && styles.courseChipKindActive]}>
-                      {pdf ? 'PDF' : 'JPG'}
+                      {pdf ? 'PDF' : 'IMG'}
                     </Text>
                   </Pressable>
                 );
               })}
-            </View>
+            </ScrollView>
 
-            {/* Selected Fee Structure Document Viewer */}
+            {/* Selected Fee Structure Document Card */}
             {selectedFee && (
-              <View style={styles.viewerCard}>
+              <View style={[styles.viewerCard, isCompact && { padding: 12 }]}>
                 <View style={styles.viewerHeader}>
                   <View style={styles.viewerTagRow}>
                     <View style={styles.tagPrimary}>
@@ -590,7 +816,11 @@ export default function FeeStructuresScreen() {
                           isPdfFeeItem(selectedFee) ? styles.pdfBadgeTxt : styles.imgBadgeTxt,
                         ]}
                       >
-                        {isPdfFeeItem(selectedFee) ? 'PDF DOCUMENT' : 'IMAGE SHEET'}
+                        {isPdfFeeItem(selectedFee)
+                          ? preview.feeId === selectedFee.id && preview.pdfTotalPages > 0
+                            ? `PDF · ${preview.pdfTotalPages} ${preview.pdfTotalPages === 1 ? 'PAGE' : 'PAGES'}`
+                            : 'PDF DOCUMENT'
+                          : 'IMAGE SHEET'}
                       </Text>
                     </View>
                   </View>
@@ -599,7 +829,7 @@ export default function FeeStructuresScreen() {
                     <Text style={styles.viewerTitle}>{selectedFee.title}</Text>
                   ) : null}
 
-                  <Text style={styles.viewerMeta}>
+                  <Text style={styles.viewerMeta} numberOfLines={2}>
                     {selectedFee.original_filename} · {formatFileSize(selectedFee.file_size)}
                     {selectedFee.updated_at ? ` · Updated ${formatUpdatedDate(selectedFee.updated_at)}` : ''}
                   </Text>
@@ -612,67 +842,113 @@ export default function FeeStructuresScreen() {
                   </View>
                 ) : null}
 
-                {/* Document Body: Inline Image Preview OR PDF Action Card */}
-                {!isPdfFeeItem(selectedFee) && token ? (
-                  <View style={styles.imagePreviewSection}>
+                {/* Primary Share Button right at top of preview OR below — let's show preview first, then crisp Share + Zoom/Open actions */}
+                {preview.status === 'loading' || preview.feeId !== selectedFee.id ? (
+                  <View style={styles.previewLoadingBox}>
+                    <ActivityIndicator size="large" color={colors.primary} />
+                    <Text style={styles.imageLoaderText}>
+                      {isPdfFeeItem(selectedFee)
+                        ? 'Downloading & rendering PDF pages...'
+                        : 'Loading full fee structure image...'}
+                    </Text>
+                  </View>
+                ) : preview.status === 'error' ? (
+                  <View style={styles.previewErrorBox}>
+                    <Text style={styles.emptyIcon}>⚠️</Text>
+                    <Text style={styles.emptyTitle}>Preview could not load</Text>
+                    <Text style={styles.emptySub}>
+                      {preview.errorMessage || 'Check your internet connection and tap Retry.'}
+                    </Text>
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel="Zoom fee structure image"
-                      onPress={() => setLightboxVisible(true)}
-                      style={styles.imageFrame}
+                      onPress={() => setPreviewReloadKey((k) => k + 1)}
+                      style={[styles.secondaryBtn, { marginTop: 6, paddingHorizontal: 20 }]}
                     >
-                      {imageLoading && !imageError && (
-                        <View style={styles.imageLoaderOverlay}>
-                          <ActivityIndicator size="large" color={colors.primary} />
-                          <Text style={styles.imageLoaderText}>Loading fee sheet...</Text>
-                        </View>
-                      )}
-                      {imageError ? (
-                        <View style={styles.imageErrorBox}>
-                          <Text style={styles.emptyIcon}>🖼️</Text>
-                          <Text style={styles.emptySub}>
-                            Inline preview could not load. Tap below to open in your device viewer.
-                          </Text>
-                        </View>
-                      ) : (
-                        <Image
-                          source={feeStructureImageSource(selectedFee.id, token)}
-                          style={styles.feeImage}
-                          resizeMode="contain"
-                          onLoadStart={() => setImageLoading(true)}
-                          onLoadEnd={() => setImageLoading(false)}
-                          onError={() => {
-                            setImageLoading(false);
-                            setImageError(true);
-                          }}
-                        />
-                      )}
+                      <Text style={styles.secondaryBtnText}>↻ Retry Preview</Text>
                     </Pressable>
-
-                    <View style={styles.actionBtnRow}>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => setLightboxVisible(true)}
-                        style={({ pressed }) => [styles.primaryBtn, { flex: 1 }, pressed && styles.pressed]}
-                      >
-                        <Text style={styles.primaryBtnText}>🔍 Full Screen View</Text>
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        disabled={openingFeeId === selectedFee.id}
-                        onPress={() => handleOpenExternalFile(selectedFee)}
-                        style={({ pressed }) => [styles.secondaryBtn, { flex: 1 }, pressed && styles.pressed]}
-                      >
-                        {openingFeeId === selectedFee.id ? (
-                          <ActivityIndicator size="small" color={colors.primary} />
-                        ) : (
-                          <Text style={styles.secondaryBtnText}>↗ Open / Zoom App</Text>
-                        )}
-                      </Pressable>
-                    </View>
+                  </View>
+                ) : !isPdfFeeItem(selectedFee) && preview.localUri ? (
+                  /* FULL NATURAL-ASPECT-RATIO IMAGE PREVIEW */
+                  <View style={styles.previewContentWrap}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Tap to open full-screen zoom view"
+                      onPress={() => openLightbox(0)}
+                      style={styles.fullImageContainer}
+                    >
+                      <Image
+                        source={{ uri: preview.localUri }}
+                        style={{
+                          width: previewContentWidth,
+                          height: fullImageDisplayHeight,
+                        }}
+                        resizeMode="contain"
+                        onLoad={(e) => {
+                          const src = e.nativeEvent?.source;
+                          if (
+                            src &&
+                            src.width > 0 &&
+                            src.height > 0 &&
+                            (preview.naturalWidth === 0 || preview.naturalHeight === 0)
+                          ) {
+                            setPreview((prev) =>
+                              prev.feeId === selectedFee.id
+                                ? { ...prev, naturalWidth: src.width, naturalHeight: src.height }
+                                : prev,
+                            );
+                          }
+                        }}
+                      />
+                      <View style={styles.tapToZoomBanner}>
+                        <Text style={styles.tapToZoomText}>Tap image to zoom full screen</Text>
+                      </View>
+                    </Pressable>
+                  </View>
+                ) : isPdfFeeItem(selectedFee) && preview.pdfPages.length > 0 ? (
+                  /* NATIVE INLINE PDF PAGE RENDERER PREVIEW */
+                  <View style={styles.pdfPagesList}>
+                    {preview.pdfPages.map((page, idx) => {
+                      const pageH = computeResponsiveMediaHeight(
+                        page.width,
+                        page.height,
+                        previewContentWidth,
+                        220,
+                        1300,
+                      );
+                      return (
+                        <Pressable
+                          key={page.pageNumber}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Zoom PDF page ${page.pageNumber}`}
+                          onPress={() => openLightbox(idx)}
+                          style={styles.pdfPageCard}
+                        >
+                          <View style={styles.pdfPageHeader}>
+                            <Text style={styles.pdfPageHeaderText}>
+                              Page {page.pageNumber} of {preview.pdfTotalPages || preview.pdfPages.length}
+                            </Text>
+                            <Text style={styles.pdfPageZoomHint}>Tap to zoom</Text>
+                          </View>
+                          <Image
+                            source={{ uri: page.uri }}
+                            style={{ width: previewContentWidth - 2, height: pageH }}
+                            resizeMode="contain"
+                          />
+                        </Pressable>
+                      );
+                    })}
+                    {preview.pdfTotalPages > preview.pdfPages.length && (
+                      <View style={styles.morePagesBanner}>
+                        <Text style={styles.morePagesText}>
+                          Showing first {preview.pdfPages.length} of {preview.pdfTotalPages} pages.
+                          Tap &ldquo;Open PDF App&rdquo; below to view all pages.
+                        </Text>
+                      </View>
+                    )}
                   </View>
                 ) : (
-                  <View style={styles.pdfViewerBox}>
+                  /* GRACEFUL PDF FALLBACK (if native PdfRenderer unavailable or PDF encrypted) */
+                  <View style={styles.pdfFallbackBox}>
                     <View style={styles.pdfBigBadge}>
                       <Text style={styles.pdfBigBadgeText}>PDF</Text>
                     </View>
@@ -680,58 +956,107 @@ export default function FeeStructuresScreen() {
                       {selectedFee.original_filename}
                     </Text>
                     <Text style={styles.pdfHint}>
-                      Tap below to securely download and open this fee structure PDF in your phone&apos;s PDF viewer.
+                      Ready to view or share with students via WhatsApp or any installed app.
                     </Text>
+                  </View>
+                )}
+
+                {/* Responsive Action Bar: Prominent Share Button + Clean Single-Line Secondary Row */}
+                <View style={styles.actionStack}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Share fee structure to student via WhatsApp or other apps"
+                    disabled={sharingFeeId === selectedFee.id}
+                    onPress={() => handleShareFeeSheet(selectedFee)}
+                    style={({ pressed }) => [styles.sharePrimaryBtn, pressed && styles.pressed]}
+                  >
+                    {sharingFeeId === selectedFee.id ? (
+                      <View style={styles.btnSpinnerRow}>
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                        <Text style={styles.sharePrimaryBtnText}>Preparing file to share...</Text>
+                      </View>
+                    ) : (
+                      <Text
+                        style={styles.sharePrimaryBtnText}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit
+                      >
+                        📤 Share to Student (WhatsApp / All Apps)
+                      </Text>
+                    )}
+                  </Pressable>
+
+                  <View style={styles.secondaryActionRow}>
+                    {lightboxSlides.length > 0 && (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => openLightbox(0)}
+                        style={({ pressed }) => [
+                          styles.outlineActionBtn,
+                          pressed && styles.pressed,
+                        ]}
+                      >
+                        <Text
+                          style={styles.outlineActionText}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                        >
+                          🔍 Full Screen
+                        </Text>
+                      </Pressable>
+                    )}
+
                     <Pressable
                       accessibilityRole="button"
                       disabled={openingFeeId === selectedFee.id}
                       onPress={() => handleOpenExternalFile(selectedFee)}
                       style={({ pressed }) => [
-                        styles.primaryBtn,
-                        styles.fullWidthBtn,
+                        styles.outlineActionBtn,
                         pressed && styles.pressed,
                       ]}
                     >
                       {openingFeeId === selectedFee.id ? (
-                        <View style={styles.btnSpinnerRow}>
-                          <ActivityIndicator size="small" color="#FFFFFF" />
-                          <Text style={styles.primaryBtnText}>Opening PDF...</Text>
-                        </View>
+                        <ActivityIndicator size="small" color={colors.primary} />
                       ) : (
-                        <Text style={styles.primaryBtnText}>📄 Open Fee Structure PDF</Text>
+                        <Text
+                          style={styles.outlineActionText}
+                          numberOfLines={1}
+                          adjustsFontSizeToFit
+                        >
+                          {isPdfFeeItem(selectedFee) ? '📄 Open PDF App' : '↗ Open Viewer'}
+                        </Text>
                       )}
                     </Pressable>
                   </View>
-                )}
+                </View>
               </View>
             )}
           </View>
         ) : null}
       </KeyboardAwareContainer>
 
-      {/* Full-Screen Image Lightbox Modal */}
-      {selectedFee && !isPdfFeeItem(selectedFee) && token && (
+      {/* Full-Screen Zoom Lightbox (works for BOTH Images & Rendered PDF Pages!) */}
+      {selectedFee && activeLightboxSlide && (
         <Modal
-          visible={lightboxVisible}
+          visible={lightboxState.visible}
           transparent={false}
           animationType="fade"
-          onRequestClose={() => setLightboxVisible(false)}
+          onRequestClose={() => setLightboxState((prev) => ({ ...prev, visible: false }))}
         >
           <SafeAreaView style={styles.lightboxContainer} edges={['top', 'bottom']}>
             <View style={styles.lightboxHeader}>
-              <View style={{ flex: 1 }}>
+              <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.lightboxTitle} numberOfLines={1}>
                   {selectedFee.institute_name}
                 </Text>
                 <Text style={styles.lightboxSub} numberOfLines={1}>
-                  {selectedFee.country_name} · {selectedFee.course_name}
-                  {selectedFee.academic_year ? ` (${selectedFee.academic_year})` : ''}
+                  {selectedFee.course_name} · {activeLightboxSlide.label}
                 </Text>
               </View>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Close full screen view"
-                onPress={() => setLightboxVisible(false)}
+                onPress={() => setLightboxState((prev) => ({ ...prev, visible: false }))}
                 style={styles.lightboxCloseBtn}
               >
                 <Text style={styles.lightboxCloseText}>✕</Text>
@@ -746,26 +1071,73 @@ export default function FeeStructuresScreen() {
               centerContent
             >
               <Image
-                source={feeStructureImageSource(selectedFee.id, token)}
+                source={{ uri: activeLightboxSlide.uri }}
                 style={{
-                  width: screenDims.width - 16,
-                  height: screenDims.height * 0.72,
+                  width: windowWidth - 12,
+                  height: windowHeight * 0.72,
                 }}
                 resizeMode="contain"
               />
             </ScrollView>
 
+            {lightboxSlides.length > 1 && (
+              <View style={styles.lightboxPager}>
+                <Pressable
+                  disabled={lightboxState.pageIndex <= 0}
+                  onPress={() =>
+                    setLightboxState((prev) => ({
+                      ...prev,
+                      pageIndex: Math.max(0, prev.pageIndex - 1),
+                    }))
+                  }
+                  style={[
+                    styles.lightboxPagerBtn,
+                    lightboxState.pageIndex <= 0 && styles.lightboxPagerDisabled,
+                  ]}
+                >
+                  <Text style={styles.lightboxPagerText}>‹ Prev</Text>
+                </Pressable>
+                <Text style={styles.lightboxPagerCount}>
+                  Page {lightboxState.pageIndex + 1} / {lightboxSlides.length}
+                </Text>
+                <Pressable
+                  disabled={lightboxState.pageIndex >= lightboxSlides.length - 1}
+                  onPress={() =>
+                    setLightboxState((prev) => ({
+                      ...prev,
+                      pageIndex: Math.min(lightboxSlides.length - 1, prev.pageIndex + 1),
+                    }))
+                  }
+                  style={[
+                    styles.lightboxPagerBtn,
+                    lightboxState.pageIndex >= lightboxSlides.length - 1 &&
+                      styles.lightboxPagerDisabled,
+                  ]}
+                >
+                  <Text style={styles.lightboxPagerText}>Next ›</Text>
+                </Pressable>
+              </View>
+            )}
+
             <View style={styles.lightboxFooter}>
+              <Pressable
+                accessibilityRole="button"
+                disabled={sharingFeeId === selectedFee.id}
+                onPress={() => handleShareFeeSheet(selectedFee)}
+                style={[styles.lightboxShareBtn, { flex: 1 }]}
+              >
+                <Text style={styles.lightboxActionText} numberOfLines={1}>
+                  {sharingFeeId === selectedFee.id ? 'Sharing...' : '📤 Share'}
+                </Text>
+              </Pressable>
               <Pressable
                 accessibilityRole="button"
                 disabled={openingFeeId === selectedFee.id}
                 onPress={() => handleOpenExternalFile(selectedFee)}
-                style={styles.lightboxActionBtn}
+                style={[styles.lightboxActionBtn, { flex: 1 }]}
               >
-                <Text style={styles.lightboxActionText}>
-                  {openingFeeId === selectedFee.id
-                    ? 'Opening...'
-                    : '↗ Open in Device Image Viewer (Pinch Zoom)'}
+                <Text style={styles.lightboxActionText} numberOfLines={1}>
+                  {openingFeeId === selectedFee.id ? 'Opening...' : '↗ Open App'}
                 </Text>
               </Pressable>
             </View>
@@ -782,14 +1154,13 @@ const createStyles = (colors: AppColors) =>
     header: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 12,
-      paddingHorizontal: 16,
-      paddingVertical: 12,
+      gap: 10,
+      paddingVertical: 11,
       borderBottomWidth: 1,
       borderBottomColor: colors.border,
       backgroundColor: colors.surface,
     },
-    headerTextCol: { flex: 1 },
+    headerTextCol: { flex: 1, minWidth: 0 },
     headerTitle: { color: colors.text, fontSize: 18, fontWeight: '700' },
     headerSub: { color: colors.muted, fontSize: 12, marginTop: 2 },
     refreshBtn: {
@@ -801,10 +1172,11 @@ const createStyles = (colors: AppColors) =>
       borderColor: colors.border,
       alignItems: 'center',
       justifyContent: 'center',
+      flexShrink: 0,
     },
     refreshBtnText: { color: colors.primary, fontSize: 19, fontWeight: '700' },
 
-    scrollContent: { padding: 16, paddingBottom: 40, gap: 14 },
+    scrollContent: { paddingBottom: 42, gap: 12 },
 
     searchBox: {
       flexDirection: 'row',
@@ -813,43 +1185,43 @@ const createStyles = (colors: AppColors) =>
       backgroundColor: colors.surface,
       borderWidth: 1,
       borderColor: colors.border,
-      borderRadius: 14,
-      paddingHorizontal: 13,
-      minHeight: 48,
+      borderRadius: 13,
+      paddingHorizontal: 12,
+      height: 46,
     },
-    searchIcon: { fontSize: 15 },
+    searchIcon: { fontSize: 15, flexShrink: 0 },
     searchInput: {
       flex: 1,
+      minWidth: 0,
       color: colors.text,
-      fontSize: 14,
-      paddingVertical: 10,
+      fontSize: 13.5,
+      paddingVertical: 0,
+      includeFontPadding: false,
+      textAlignVertical: 'center',
     },
-    clearBtn: { padding: 4 },
+    clearBtn: { padding: 4, flexShrink: 0 },
     clearBtnText: { color: colors.muted, fontSize: 15, fontWeight: '700' },
 
-    stepperCard: {
+    stepperOuter: { flexGrow: 0 },
+    stepperScroll: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 6,
+      paddingVertical: 2,
+    },
+    stepPill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+      borderRadius: 999,
       backgroundColor: colors.surface,
       borderWidth: 1,
       borderColor: colors.border,
-      borderRadius: 14,
-      padding: 8,
-    },
-    stepPill: {
-      flex: 1,
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-      paddingHorizontal: 8,
-      paddingVertical: 7,
-      borderRadius: 10,
-      backgroundColor: colors.surfaceMuted,
     },
     stepPillActive: {
       backgroundColor: colors.accentSoft,
-      borderWidth: 1,
       borderColor: colors.primary,
     },
     stepPillDisabled: { opacity: 0.45 },
@@ -857,7 +1229,7 @@ const createStyles = (colors: AppColors) =>
       width: 18,
       height: 18,
       borderRadius: 9,
-      backgroundColor: colors.border,
+      backgroundColor: colors.surfaceMuted,
       color: colors.text,
       fontSize: 11,
       fontWeight: '800',
@@ -866,16 +1238,16 @@ const createStyles = (colors: AppColors) =>
       overflow: 'hidden',
     },
     stepNumActive: { backgroundColor: colors.primary, color: '#FFFFFF' },
-    stepLabel: { flex: 1, color: colors.secondary, fontSize: 12, fontWeight: '600' },
+    stepLabel: { color: colors.secondary, fontSize: 12.5, fontWeight: '600' },
     stepLabelActive: { color: colors.primary, fontWeight: '700' },
-    stepArrow: { color: colors.muted, fontSize: 16, fontWeight: '700' },
+    stepArrow: { color: colors.muted, fontSize: 15, fontWeight: '700' },
 
     section: { gap: 12 },
     sectionHeader: {
       color: colors.muted,
-      fontSize: 11.5,
+      fontSize: 11,
       fontWeight: '700',
-      letterSpacing: 1.1,
+      letterSpacing: 1,
     },
     stepTitleRow: {
       flexDirection: 'row',
@@ -883,31 +1255,28 @@ const createStyles = (colors: AppColors) =>
       justifyContent: 'space-between',
       gap: 10,
     },
-    instHeading: { color: colors.text, fontSize: 20, fontWeight: '700', marginTop: 4 },
+    instHeading: { color: colors.text, fontSize: 19.5, fontWeight: '700', marginTop: 3, lineHeight: 25 },
     instSubheading: { color: colors.muted, fontSize: 13, marginTop: 2 },
     changeLinkBtn: {
-      paddingHorizontal: 10,
-      paddingVertical: 6,
+      paddingHorizontal: 11,
+      paddingVertical: 7,
       borderRadius: 9,
       backgroundColor: colors.accentSoft,
+      flexShrink: 0,
     },
     changeLinkText: { color: colors.primary, fontSize: 12, fontWeight: '700' },
 
     countryGrid: {
       flexDirection: 'row',
       flexWrap: 'wrap',
-      gap: 12,
     },
     countryCard: {
-      width: '48%',
-      flexGrow: 1,
-      minWidth: 150,
       backgroundColor: colors.surface,
       borderWidth: 1,
       borderColor: colors.border,
-      borderRadius: 16,
-      padding: 15,
-      gap: 8,
+      borderRadius: 15,
+      padding: 14,
+      gap: 7,
     },
     countryCardTop: {
       flexDirection: 'row',
@@ -915,14 +1284,14 @@ const createStyles = (colors: AppColors) =>
       justifyContent: 'space-between',
     },
     countryCodeChip: {
-      paddingHorizontal: 10,
-      paddingVertical: 5,
-      borderRadius: 10,
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+      borderRadius: 9,
       backgroundColor: colors.accentSoft,
     },
-    countryCodeText: { color: colors.primary, fontSize: 13, fontWeight: '800', letterSpacing: 0.6 },
-    countryName: { color: colors.text, fontSize: 16, fontWeight: '700', lineHeight: 21 },
-    countryMeta: { color: colors.muted, fontSize: 12 },
+    countryCodeText: { color: colors.primary, fontSize: 12.5, fontWeight: '800', letterSpacing: 0.5 },
+    countryName: { color: colors.text, fontSize: 15.5, fontWeight: '700', lineHeight: 20 },
+    countryMeta: { color: colors.muted, fontSize: 12, lineHeight: 16 },
 
     inlineFilterBox: {
       flexDirection: 'row',
@@ -932,28 +1301,37 @@ const createStyles = (colors: AppColors) =>
       borderColor: colors.border,
       borderRadius: 12,
       paddingHorizontal: 12,
-      minHeight: 44,
+      height: 44,
     },
-    inlineFilterInput: { flex: 1, color: colors.text, fontSize: 14, paddingVertical: 8 },
+    inlineFilterInput: {
+      flex: 1,
+      minWidth: 0,
+      color: colors.text,
+      fontSize: 13.5,
+      paddingVertical: 0,
+      includeFontPadding: false,
+      textAlignVertical: 'center',
+    },
 
     instituteCard: {
       backgroundColor: colors.surface,
       borderWidth: 1,
       borderColor: colors.border,
-      borderRadius: 16,
-      padding: 15,
+      borderRadius: 15,
+      padding: 14,
       gap: 10,
     },
-    instituteHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    instituteHeaderRow: { flexDirection: 'row', alignItems: 'center', gap: 11 },
     instituteIconBox: {
-      width: 42,
-      height: 42,
-      borderRadius: 12,
+      width: 40,
+      height: 40,
+      borderRadius: 11,
       backgroundColor: colors.accentSoft,
       alignItems: 'center',
       justifyContent: 'center',
+      flexShrink: 0,
     },
-    instituteIconTxt: { fontSize: 20 },
+    instituteIconTxt: { fontSize: 19 },
     courseTagRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
     miniCourseTag: {
       paddingHorizontal: 9,
@@ -968,37 +1346,42 @@ const createStyles = (colors: AppColors) =>
     listCard: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 12,
+      gap: 11,
       backgroundColor: colors.surface,
       borderWidth: 1,
       borderColor: colors.border,
-      borderRadius: 15,
-      padding: 14,
+      borderRadius: 14,
+      padding: 13,
     },
     typeBadgeIcon: {
-      width: 42,
-      height: 42,
-      borderRadius: 11,
+      width: 40,
+      height: 40,
+      borderRadius: 10,
       alignItems: 'center',
       justifyContent: 'center',
+      flexShrink: 0,
     },
     pdfBadgeBg: { backgroundColor: colors.dangerSoft },
     pdfBadgeTxt: { color: colors.danger },
     imgBadgeBg: { backgroundColor: colors.accentSoft },
     imgBadgeTxt: { color: colors.primary },
     typeBadgeText: { fontSize: 11, fontWeight: '800', letterSpacing: 0.4 },
-    cardTitle: { color: colors.text, fontSize: 15.5, fontWeight: '700' },
-    cardSub: { color: colors.muted, fontSize: 12.5, marginTop: 2 },
-    chevron: { color: colors.muted, fontSize: 22, fontWeight: '600', paddingLeft: 4 },
+    cardTitle: { color: colors.text, fontSize: 15, fontWeight: '700', lineHeight: 20 },
+    cardSub: { color: colors.muted, fontSize: 12.5, marginTop: 2, lineHeight: 17 },
+    chevron: { color: colors.muted, fontSize: 21, fontWeight: '600', paddingLeft: 4, flexShrink: 0 },
 
-    coursePickerWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    coursePickerScroll: {
+      flexDirection: 'row',
+      gap: 8,
+      paddingVertical: 2,
+    },
     courseChip: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 6,
       paddingHorizontal: 13,
       paddingVertical: 9,
-      borderRadius: 12,
+      borderRadius: 11,
       backgroundColor: colors.surface,
       borderWidth: 1,
       borderColor: colors.border,
@@ -1007,7 +1390,7 @@ const createStyles = (colors: AppColors) =>
       backgroundColor: colors.primary,
       borderColor: colors.primary,
     },
-    courseChipText: { color: colors.text, fontSize: 13.5, fontWeight: '600' },
+    courseChipText: { color: colors.text, fontSize: 13, fontWeight: '600' },
     courseChipTextActive: { color: '#FFFFFF', fontWeight: '700' },
     courseChipKind: {
       fontSize: 10,
@@ -1028,9 +1411,9 @@ const createStyles = (colors: AppColors) =>
       backgroundColor: colors.surface,
       borderWidth: 1,
       borderColor: colors.border,
-      borderRadius: 18,
-      padding: 16,
-      gap: 14,
+      borderRadius: 16,
+      padding: 15,
+      gap: 13,
     },
     viewerHeader: { gap: 6 },
     viewerTagRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
@@ -1038,22 +1421,22 @@ const createStyles = (colors: AppColors) =>
       backgroundColor: colors.accentSoft,
       paddingHorizontal: 9,
       paddingVertical: 4,
-      borderRadius: 8,
+      borderRadius: 7,
     },
-    tagPrimaryText: { color: colors.primary, fontSize: 11.5, fontWeight: '700' },
+    tagPrimaryText: { color: colors.primary, fontSize: 11, fontWeight: '700' },
     tagNeutral: {
       backgroundColor: colors.surfaceMuted,
       paddingHorizontal: 9,
       paddingVertical: 4,
-      borderRadius: 8,
+      borderRadius: 7,
     },
     tagNeutralText: { color: colors.secondary, fontSize: 11, fontWeight: '700' },
-    viewerTitle: { color: colors.text, fontSize: 16, fontWeight: '700', marginTop: 2 },
-    viewerMeta: { color: colors.muted, fontSize: 12 },
+    viewerTitle: { color: colors.text, fontSize: 15.5, fontWeight: '700', marginTop: 2 },
+    viewerMeta: { color: colors.muted, fontSize: 12, lineHeight: 17 },
 
     notesCallout: {
       backgroundColor: colors.warningSoft,
-      borderRadius: 12,
+      borderRadius: 11,
       padding: 12,
       gap: 4,
     },
@@ -1063,59 +1446,146 @@ const createStyles = (colors: AppColors) =>
       fontWeight: '800',
       letterSpacing: 0.7,
     },
-    notesCalloutText: { color: colors.text, fontSize: 13.5, lineHeight: 20 },
+    notesCalloutText: { color: colors.text, fontSize: 13, lineHeight: 19 },
 
-    imagePreviewSection: { gap: 12 },
-    imageFrame: {
+    previewLoadingBox: {
+      minHeight: 220,
+      borderRadius: 13,
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: 24,
+      gap: 10,
+    },
+    previewErrorBox: {
+      minHeight: 200,
+      borderRadius: 13,
+      backgroundColor: colors.surfaceMuted,
+      borderWidth: 1,
+      borderColor: colors.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: 22,
+      gap: 8,
+    },
+    imageLoaderText: { color: colors.muted, fontSize: 13, textAlign: 'center' },
+
+    previewContentWrap: { alignItems: 'center' },
+    fullImageContainer: {
       width: '100%',
-      height: 360,
-      borderRadius: 14,
+      borderRadius: 13,
       overflow: 'hidden',
       backgroundColor: colors.surfaceMuted,
       borderWidth: 1,
       borderColor: colors.border,
       alignItems: 'center',
-      justifyContent: 'center',
     },
-    feeImage: { width: '100%', height: '100%' },
-    imageLoaderOverlay: {
-      position: 'absolute',
-      inset: 0,
-      alignItems: 'center',
-      justifyContent: 'center',
-      gap: 8,
-      zIndex: 2,
-    },
-    imageLoaderText: { color: colors.muted, fontSize: 13 },
-    imageErrorBox: { padding: 24, alignItems: 'center', gap: 8 },
-
-    pdfViewerBox: {
-      alignItems: 'center',
+    tapToZoomBanner: {
+      width: '100%',
+      paddingVertical: 8,
       backgroundColor: colors.surfaceMuted,
-      borderRadius: 14,
+      borderTopWidth: 1,
+      borderTopColor: colors.border,
+      alignItems: 'center',
+    },
+    tapToZoomText: { color: colors.muted, fontSize: 11.5, fontWeight: '600' },
+
+    pdfPagesList: { gap: 12 },
+    pdfPageCard: {
+      width: '100%',
+      borderRadius: 13,
+      overflow: 'hidden',
       borderWidth: 1,
       borderColor: colors.border,
-      padding: 22,
-      gap: 10,
+      backgroundColor: '#FFFFFF',
+    },
+    pdfPageHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: 12,
+      paddingVertical: 7,
+      backgroundColor: colors.surfaceMuted,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.border,
+    },
+    pdfPageHeaderText: { color: colors.text, fontSize: 12, fontWeight: '700' },
+    pdfPageZoomHint: { color: colors.primary, fontSize: 11.5, fontWeight: '600' },
+    morePagesBanner: {
+      padding: 12,
+      borderRadius: 10,
+      backgroundColor: colors.accentSoft,
+    },
+    morePagesText: { color: colors.primary, fontSize: 12.5, lineHeight: 18, textAlign: 'center' },
+
+    pdfFallbackBox: {
+      alignItems: 'center',
+      backgroundColor: colors.surfaceMuted,
+      borderRadius: 13,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 20,
+      gap: 8,
     },
     pdfBigBadge: {
-      width: 62,
-      height: 62,
-      borderRadius: 16,
+      width: 56,
+      height: 56,
+      borderRadius: 14,
       backgroundColor: colors.dangerSoft,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    pdfBigBadgeText: { color: colors.danger, fontSize: 17, fontWeight: '800', letterSpacing: 0.8 },
-    pdfFilename: { color: colors.text, fontSize: 14.5, fontWeight: '700', textAlign: 'center' },
+    pdfBigBadgeText: { color: colors.danger, fontSize: 16, fontWeight: '800', letterSpacing: 0.8 },
+    pdfFilename: { color: colors.text, fontSize: 14, fontWeight: '700', textAlign: 'center' },
     pdfHint: { color: colors.muted, fontSize: 12.5, textAlign: 'center', lineHeight: 18 },
 
-    actionBtnRow: { flexDirection: 'row', gap: 10 },
+    actionStack: { gap: 10, marginTop: 2 },
+    sharePrimaryBtn: {
+      backgroundColor: '#16A34A',
+      borderRadius: 13,
+      minHeight: 48,
+      paddingVertical: 12,
+      paddingHorizontal: 14,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    sharePrimaryBtnText: {
+      color: '#FFFFFF',
+      fontSize: 14.5,
+      fontWeight: '700',
+      textAlign: 'center',
+    },
+    secondaryActionRow: {
+      flexDirection: 'row',
+      gap: 10,
+    },
+    outlineActionBtn: {
+      flex: 1,
+      minHeight: 44,
+      borderRadius: 12,
+      backgroundColor: colors.accentSoft,
+      borderWidth: 1,
+      borderColor: colors.border,
+      paddingHorizontal: 10,
+      paddingVertical: 10,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    outlineActionText: {
+      color: colors.primary,
+      fontSize: 13.5,
+      fontWeight: '700',
+      textAlign: 'center',
+    },
+
     primaryBtn: {
       backgroundColor: colors.primary,
-      borderRadius: 13,
-      paddingVertical: 13,
-      paddingHorizontal: 14,
+      borderRadius: 12,
+      minHeight: 46,
+      paddingVertical: 12,
+      paddingHorizontal: 16,
       alignItems: 'center',
       justifyContent: 'center',
     },
@@ -1124,30 +1594,31 @@ const createStyles = (colors: AppColors) =>
       backgroundColor: colors.accentSoft,
       borderWidth: 1,
       borderColor: colors.border,
-      borderRadius: 13,
-      paddingVertical: 13,
+      borderRadius: 12,
+      minHeight: 44,
+      paddingVertical: 10,
       paddingHorizontal: 14,
       alignItems: 'center',
       justifyContent: 'center',
     },
-    secondaryBtnText: { color: colors.primary, fontSize: 14, fontWeight: '700' },
-    fullWidthBtn: { width: '100%', marginTop: 4 },
+    secondaryBtnText: { color: colors.primary, fontSize: 13.5, fontWeight: '700' },
+    fullWidthBtn: { width: '100%' },
     btnSpinnerRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
 
-    centerBox: { paddingVertical: 64, alignItems: 'center', gap: 12 },
+    centerBox: { paddingVertical: 56, alignItems: 'center', gap: 12 },
     centerSubtitle: { color: colors.muted, fontSize: 14 },
     emptyCard: {
       backgroundColor: colors.surface,
       borderWidth: 1,
       borderColor: colors.border,
       borderRadius: 16,
-      padding: 28,
+      padding: 24,
       alignItems: 'center',
       gap: 8,
     },
-    emptyIcon: { fontSize: 34 },
-    emptyTitle: { color: colors.text, fontSize: 16.5, fontWeight: '700', textAlign: 'center' },
-    emptySub: { color: colors.muted, fontSize: 13.5, textAlign: 'center', lineHeight: 20 },
+    emptyIcon: { fontSize: 32 },
+    emptyTitle: { color: colors.text, fontSize: 16, fontWeight: '700', textAlign: 'center' },
+    emptySub: { color: colors.muted, fontSize: 13, textAlign: 'center', lineHeight: 19 },
     pressed: { opacity: 0.78 },
 
     lightboxContainer: { flex: 1, backgroundColor: '#050811' },
@@ -1160,7 +1631,7 @@ const createStyles = (colors: AppColors) =>
       borderBottomWidth: 1,
       borderBottomColor: 'rgba(255,255,255,0.12)',
     },
-    lightboxTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
+    lightboxTitle: { color: '#FFFFFF', fontSize: 15.5, fontWeight: '700' },
     lightboxSub: { color: '#94A3B8', fontSize: 12, marginTop: 2 },
     lightboxCloseBtn: {
       width: 38,
@@ -1169,13 +1640,40 @@ const createStyles = (colors: AppColors) =>
       backgroundColor: 'rgba(255,255,255,0.14)',
       alignItems: 'center',
       justifyContent: 'center',
+      flexShrink: 0,
     },
     lightboxCloseText: { color: '#FFFFFF', fontSize: 17, fontWeight: '700' },
-    lightboxScroll: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 8 },
+    lightboxScroll: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 6 },
+    lightboxPager: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: 16,
+      paddingVertical: 10,
+      borderTopWidth: 1,
+      borderTopColor: 'rgba(255,255,255,0.1)',
+    },
+    lightboxPagerBtn: {
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      borderRadius: 10,
+      backgroundColor: 'rgba(255,255,255,0.14)',
+    },
+    lightboxPagerDisabled: { opacity: 0.35 },
+    lightboxPagerText: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '700' },
+    lightboxPagerCount: { color: '#CBD5E1', fontSize: 13, fontWeight: '600' },
     lightboxFooter: {
+      flexDirection: 'row',
+      gap: 10,
       padding: 14,
       borderTopWidth: 1,
       borderTopColor: 'rgba(255,255,255,0.12)',
+    },
+    lightboxShareBtn: {
+      backgroundColor: '#16A34A',
+      borderRadius: 12,
+      paddingVertical: 13,
+      alignItems: 'center',
     },
     lightboxActionBtn: {
       backgroundColor: colors.primary,
