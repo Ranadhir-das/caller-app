@@ -27,6 +27,7 @@ function harness(file, overrides = {}) {
       router: { push: value => navigation.push(value), replace: value => navigation.push(value) } },
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
     '@/components/AnimatedBackButton': { AnimatedBackButton: 'BackButton' },
+    '@/components/KeyboardAwareContainer': { KeyboardAwareContainer: 'KeyboardAwareContainer' },
     '@/context/AuthContext': { useAuth: () => ({ token: 'session', user: { id: 1, role: 'CALLER' } }) },
     '@/context/AppThemeContext': { useAppStyles: () => ({}), useAppTheme: () => ({ colors: {} }) },
     '@/context/LeadContext': { useLeads: () => ({ leads: [{ id: '9', phone: '9876543210', name: 'Existing' }] }) },
@@ -37,7 +38,7 @@ function harness(file, overrides = {}) {
   const exports = {};
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(`${__dirname}/../${file}`, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
-  }).outputText, { exports, console, Error, require: name => { assert.ok(name in mocks, name); return mocks[name]; } });
+  }).outputText, { exports, console, Error, Date, setTimeout, clearTimeout, require: name => { assert.ok(name in mocks, name); return mocks[name]; } });
   const Component = exports.default || exports.ForwardCounselorModal;
   const render = props => { cursor = 0; const tree = Component(props); effects.splice(0).forEach(fn => fn()); return tree; };
   return { render, alerts, navigation };
@@ -57,6 +58,7 @@ test('Direct Dialer has a native editable field: formatted paste, selection repl
   const field = find(tree, 'Phone number');
   assert.equal(field.type, 'TextInput');
   assert.equal(field.props.editable, true);
+  assert.equal(field.props.selection, undefined, 'Direct Dialer TextInput must not pass a controlled selection prop that causes Android typing lag');
   assert.notEqual(field.props.contextMenuHidden, true);
   assert.notEqual(field.props.showSoftInputOnFocus, false);
   field.props.onChangeText('  +91 (98765) 43210  '); // Same handler as a native paste.
@@ -64,6 +66,9 @@ test('Direct Dialer has a native editable field: formatted paste, selection repl
   await find(tree, 'Call').props.onPress();
   assert.equal(calls[0].body.phone_number, '+91 (98765) 43210');
   assert.equal(calls[0].body.lead, undefined);
+  assert.equal(app.navigation[0].pathname, '/dialer');
+  assert.equal(app.navigation[0].params.direct, '1');
+  assert.ok(app.navigation[0].params.attempt, 'Direct Dialer must pass a fresh attempt key to /dialer');
   tree = app.render(); find(tree, 'Phone number').props.onChangeText('1234567');
   tree = app.render(); find(tree, 'Phone number').props.onSelectionChange({ nativeEvent: { selection: { start: 2, end: 4 } } });
   find(tree, 'Key 9').props.onPress();

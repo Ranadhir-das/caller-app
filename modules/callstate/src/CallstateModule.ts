@@ -11,11 +11,29 @@ export type CallStateEvent = {
   phoneNumber?: string;
 };
 
+export type CallLogMatch = {
+  found: boolean;
+  startedAtMs: number;
+  endedAtMs: number;
+  durationSeconds: number;
+};
+
+export type CallAttemptSnapshot = {
+  currentState: CallState;
+  launchedAtMs: number;
+  sawOffhook: boolean;
+  offhookAtMs: number;
+  endedAtMs: number;
+  callLogMatch?: CallLogMatch;
+};
+
 declare class CallstateModule extends NativeModule<{
   onCallStateChanged: (event: CallStateEvent) => void;
 }> {
   startMonitoring(): void;
   getCurrentState(): CallState;
+  getCallAttemptSnapshot?(): CallAttemptSnapshot;
+  clearCallAttemptSnapshot?(): void;
   startCall(phoneNumber: string): void;
   /** Android: prepare microphone foreground service BEFORE opening the Phone app. */
   prepareRecording(): Promise<boolean>;

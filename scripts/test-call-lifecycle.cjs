@@ -40,10 +40,14 @@ const screen = fs.readFileSync(path.join(root, 'src/app/dialer.tsx'), 'utf8');
 function dialerHarness(markCallStarted, options = {}) {
   let listener, appStateListener, releaseCount = 0;
   let currentPhoneState = options.initialPhoneState || 'IDLE';
+  let snapshotValue = options.snapshot || null;
+  let snapshotCleared = 0;
   const routes = [], effects = [], timers = [];
   const native = {
     addListener: (_, callback) => { listener = callback; return {remove() {}}; },
     getCurrentState: () => currentPhoneState,
+    getCallAttemptSnapshot: () => snapshotValue,
+    clearCallAttemptSnapshot: () => { snapshotCleared++; },
     stopRecording: async () => null
   };
   const appStateObj = {
@@ -53,6 +57,7 @@ function dialerHarness(markCallStarted, options = {}) {
       return { remove() {} };
     }
   };
+  const routeParams = options.params || { id: '1', isClaimed: '1' };
   const modules = {
     '@/context/AppThemeContext': {useAppStyles: () => ({})},
     '@/context/DialerSessionContext': {useDialerSession: () => ({})},
@@ -62,7 +67,7 @@ function dialerHarness(markCallStarted, options = {}) {
     '@/services/callLifecycle': {acknowledgeCallStarted: ack},
     '@/services/callDrafts': {getCachedCallDraft: () => null, newCallId: () => 'draft', patchCallDraft: async () => {}, saveCallDraft: async () => {}},
     '@/services/recordingPolicy': {AUTO_CALL_RECORDING_ENABLED: false},
-    'expo-router': {router:{replace: route => routes.push(route)}, useLocalSearchParams: () => ({id:'1', isClaimed:'1'})},
+    'expo-router': {router:{replace: route => routes.push(route)}, useLocalSearchParams: () => routeParams},
     react: {useCallback: f => f, useEffect: f => effects.push(f), useMemo: f => f(), useState: v => [v, () => {}], useRef: v => ({current:v})},
     'react/jsx-runtime': {jsx: () => null, jsxs: () => null},
     'react-native': {AppState: appStateObj, StyleSheet:{create:x=>x}, Alert:{alert() {} }},
@@ -82,6 +87,8 @@ function dialerHarness(markCallStarted, options = {}) {
   return {
     event: state => { currentPhoneState = state; listener({state}); },
     setPhoneState: state => { currentPhoneState = state; },
+    setSnapshot: snap => { snapshotValue = snap; },
+    snapshotCleared: () => snapshotCleared,
     appState: nextState => {
       if (appStateListener) {
         appStateObj.currentState = nextState;
@@ -208,5 +215,82 @@ test('real call IDLE preserves first end timestamp and outcome parameters', () =
   assert.ok(screen.includes("pathname: '/call-outcome'"));
   const outcome = fs.readFileSync(path.join(root, 'src/app/call-outcome.tsx'), 'utf8');
   assert.doesNotMatch(outcome, /releaseClaim|release-claim/);
+});
+
+test('TEST 9: Direct Dialer recovers outcome when OFFHOOK and IDLE happened while JS was suspended in background', async () => {
+  const h = dialerHarness(async () => {}, {
+    params: { direct: '1', phone_number: '9876543210', name: 'Direct Contact', isClaimed: '0', attempt: '1001' },
+  });
+  h.appState('background');
+  // Simulate JS bridge missing both OFFHOOK and IDLE events while Phone app was foregrounded,
+  // while native Kotlin CallstateModule recorded sawOffhook=true and exact timestamps.
+  h.setPhoneState('IDLE');
+  h.setSnapshot({
+    currentState: 'IDLE',
+    launchedAtMs: 1_700_000_000_000,
+    sawOffhook: true,
+    offhookAtMs: 1_700_000_002_000,
+    endedAtMs: 1_700_000_065_000,
+  });
+  h.appState('active');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.routes.length, 1);
+  assert.equal(h.routes[0].pathname, '/call-outcome');
+  assert.equal(h.routes[0].params.duration_seconds, '63');
+  assert.equal(h.snapshotCleared(), 1);
+});
+
+test('TEST 10: Direct Dialer recovers outcome via Android CallLog match when VoWiFi/OEM ROM never emits OFFHOOK', async () => {
+  const h = dialerHarness(async () => {}, {
+    params: { direct: '1', phone_number: '9876543210', name: 'Direct Contact', isClaimed: '0', attempt: '1002' },
+  });
+  h.appState('background');
+  h.setPhoneState('IDLE');
+  h.setSnapshot({
+    currentState: 'IDLE',
+    launchedAtMs: 1_700_000_000_000,
+    sawOffhook: false,
+    offhookAtMs: 0,
+    endedAtMs: 0,
+    callLogMatch: {
+      found: true,
+      startedAtMs: 1_700_000_003_000,
+      endedAtMs: 1_700_000_050_000,
+      durationSeconds: 47,
+    },
+  });
+  h.appState('active');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.routes.length, 1);
+  assert.equal(h.routes[0].pathname, '/call-outcome');
+  assert.equal(h.routes[0].params.duration_seconds, '47');
+});
+
+test('TEST 11: Pre-connect IDLE while backgrounded (Dual-SIM picker) never cancels Direct Dialer call attempt', async () => {
+  const h = dialerHarness(async () => {}, {
+    params: { direct: '1', phone_number: '9876543210', name: 'Direct Contact', isClaimed: '0', attempt: '1003' },
+  });
+  h.appState('background');
+  // Initial IDLE arrives while SIM picker is open in background — must NOT cancel requestedRef!
+  h.event('IDLE');
+  h.timers.forEach(f => f());
+  assert.equal(h.routes.length, 0);
+  // Caller selects SIM 1, call connects, talks, then hangs up
+  h.event('OFFHOOK');
+  h.event('IDLE');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.routes.length, 1);
+  assert.equal(h.routes[0].pathname, '/call-outcome');
+});
+
+test('TEST 12: Direct Dialer launches calls immediately (0-second countdown) and supports TelephonyCallback in Kotlin', () => {
+  assert.match(screen, /if \(direct\) \{\s+remainingCountdownSecondsRef\.current = 0;\s+setCountdown\(0\);\s+void startCall\(\);\s+return;\s+\}/);
+  const kt = fs.readFileSync(
+    path.join(root, 'modules/callstate/android/src/main/java/expo/modules/callstate/CallstateModule.kt'),
+    'utf8',
+  );
+  assert.match(kt, /TelephonyCallback\.CallStateListener/);
+  assert.match(kt, /getCallAttemptSnapshot/);
+  assert.match(kt, /findRecentOutgoingCallInLog/);
 });
 

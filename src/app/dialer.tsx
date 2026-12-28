@@ -25,11 +25,11 @@ import CallstateModule, {
 } from '../../modules/callstate/src/CallstateModule';
 
 export default function DialerScreen() {
-  const params = useLocalSearchParams<{ id?: string; direct?: string; phone_number?: string; isClaimed?: string; enquiry_id?: string }>();
+  const params = useLocalSearchParams<{ id?: string; direct?: string; phone_number?: string; isClaimed?: string; enquiry_id?: string; attempt?: string }>();
   const { leads } = useLeads();
   const { user } = useAuth();
   const targetId = params.id || (params.direct === '1' ? params.phone_number : leads.find(lead => lead.status === 'pending')?.id);
-  return <ActiveDialer key={`${user?.id}:${params.direct}:${params.enquiry_id || ''}:${targetId}`} />;
+  return <ActiveDialer key={`${user?.id}:${params.direct}:${params.enquiry_id || ''}:${params.attempt || ''}:${targetId}`} />;
 }
 
 function ActiveDialer() {
@@ -52,6 +52,7 @@ function ActiveDialer() {
     isClaimed?: string;
     service_code?: string;
     enquiry_id?: string;
+    attempt?: string;
   }>();
 
   // --------------------------------------------------
@@ -74,10 +75,11 @@ function ActiveDialer() {
   // LOCAL STATE
   // --------------------------------------------------
 
-  const [countdown, setCountdown] = useState(3);
+  const [countdown, setCountdown] = useState(direct ? 0 : 3);
   const [isPaused, setIsPaused] = useState(false);
   const [callStarted, setCallStarted] = useState(false);
   const [callRequested, setCallRequested] = useState(false);
+  const [returnedUncertain, setReturnedUncertain] = useState(false);
   const [callState, setCallState] =
     useState<CallState>('IDLE');
 
@@ -124,6 +126,8 @@ function ActiveDialer() {
   const countdownDeadlineRef = useRef<number | null>(null);
   const claimReleasedRef = useRef(false);
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const callLogRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const callLaunchedAtMsRef = useRef<number>(0);
   const acknowledgementStartedRef = useRef(false);
 
   const markCallConnected = (source = 'event') => {
@@ -163,13 +167,64 @@ function ActiveDialer() {
       }
     }
 
+    setReturnedUncertain(false);
     setCallStarted(true);
     console.log('DIALER CALL STATE: OFFHOOK');
     console.log(`DIALER: Call connected (${source})`);
   };
 
+  const recoverNativeCallAndOpenOutcome = (source = 'snapshot'): boolean => {
+    if (outcomeAlreadyOpenedRef.current || navigatingRef.current) return true;
+    let snapshot: ReturnType<NonNullable<typeof CallstateModule.getCallAttemptSnapshot>> | undefined;
+    try {
+      snapshot = CallstateModule.getCallAttemptSnapshot?.();
+    } catch {
+      snapshot = undefined;
+    }
+    if (!snapshot) return false;
+
+    if (snapshot.currentState === 'OFFHOOK') {
+      markCallConnected(`${source}:offhook`);
+      return true;
+    }
+
+    if (snapshot.sawOffhook) {
+      hasSeenOffhookRef.current = true;
+      callWasStartedRef.current = true;
+      const startMs = snapshot.offhookAtMs > 0 ? snapshot.offhookAtMs : (snapshot.launchedAtMs || callLaunchedAtMsRef.current || Date.now());
+      const endMs = snapshot.endedAtMs > 0 ? snapshot.endedAtMs : Date.now();
+      callStartedAtRef.current = callStartedAtRef.current || new Date(startMs).toISOString();
+      callEndedAtRef.current = callEndedAtRef.current || new Date(Math.max(startMs, endMs)).toISOString();
+      callDurationSecondsRef.current = Math.max(0, Math.round((Math.max(startMs, endMs) - startMs) / 1000));
+      console.log(`DIALER: Recovered native OFFHOOK->IDLE via ${source}; opening outcome`);
+      void openCallOutcome();
+      return true;
+    }
+
+    if (snapshot.callLogMatch?.found) {
+      hasSeenOffhookRef.current = true;
+      callWasStartedRef.current = true;
+      const startMs = snapshot.callLogMatch.startedAtMs || callLaunchedAtMsRef.current || Date.now();
+      const endMs = snapshot.callLogMatch.endedAtMs || Date.now();
+      const dur = Math.max(0, Math.round(snapshot.callLogMatch.durationSeconds || 0));
+      callStartedAtRef.current = callStartedAtRef.current || new Date(startMs).toISOString();
+      callEndedAtRef.current = callEndedAtRef.current || new Date(Math.max(startMs, endMs)).toISOString();
+      callDurationSecondsRef.current = dur;
+      console.log(`DIALER: Recovered outgoing call via Android CallLog (${source}, ${dur}s); opening outcome`);
+      void openCallOutcome();
+      return true;
+    }
+
+    return false;
+  };
+
   const scheduleUnstartedIdle = (source = 'event') => {
     if (hasSeenOffhookRef.current || callWasStartedRef.current || outcomeAlreadyOpenedRef.current || navigatingRef.current) {
+      return;
+    }
+    // Never prematurely cancel a call attempt while the Phone app / Dual-SIM chooser is in foreground!
+    if (source === 'event' && AppState.currentState !== 'active') {
+      console.log('DIALER: Ignoring pre-connect IDLE while app is backgrounded (Phone app / SIM chooser active)');
       return;
     }
     if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
@@ -177,9 +232,21 @@ function ActiveDialer() {
     console.log(`DIALER: IDLE received before OFFHOOK; starting grace period (source: ${source})`);
 
     const attemptId = callAttemptIdRef.current;
+    // Give Direct Dialer calls extra room for Dual-SIM pickers / VoLTE setup while keeping website claims snappy.
+    const graceMs = isClaimedWebsiteLead ? 2500 : (direct ? 8000 : 2500);
     idleTimerRef.current = setTimeout(() => {
       idleTimerRef.current = null;
       if (!mountedRef.current || callWasStartedRef.current || navigatingRef.current || outcomeAlreadyOpenedRef.current || attemptId !== callAttemptIdRef.current) return;
+
+      // If caller is currently in the Phone app / Dual-SIM chooser, do NOT cancel the attempt!
+      if (!isClaimedWebsiteLead && AppState.currentState !== 'active') {
+        pendingIdleRef.current = false;
+        return;
+      }
+
+      if (recoverNativeCallAndOpenOutcome('grace_timer')) {
+        return;
+      }
 
       try {
         const currentState = CallstateModule.getCurrentState();
@@ -209,6 +276,10 @@ function ActiveDialer() {
             router.replace('/');
           }
         });
+      } else if (direct) {
+        // For Direct Dialer, never silently drop the caller back without offering "Save Call Outcome".
+        navigatingRef.current = false;
+        setReturnedUncertain(true);
       } else {
         navigatingRef.current = false;
         setCallStarted(false);
@@ -216,7 +287,7 @@ function ActiveDialer() {
         requestedRef.current = false;
         setIsPaused(true);
       }
-    }, 2500);
+    }, graceMs);
   };
 
   // Timing for the current phone call only.
@@ -278,6 +349,10 @@ function ActiveDialer() {
       if (!user) throw new Error('Please sign in to save the call.');
       const endedIso = callEndedAtRef.current || new Date().toISOString();
       callEndedAtRef.current = endedIso;
+      const startedIso =
+        callStartedAtRef.current ||
+        (callLaunchedAtMsRef.current ? new Date(callLaunchedAtMsRef.current).toISOString() : endedIso);
+      callStartedAtRef.current = startedIso;
       if (!params.enquiry_id) {
         if (!getCachedCallDraft(user.id, draftIdRef.current)) {
           await saveCallDraft({
@@ -288,7 +363,7 @@ function ActiveDialer() {
             leadId: currentLead.id || undefined,
             direct,
             serviceCode: params.service_code || ('serviceCode' in currentLead ? currentLead.serviceCode : undefined),
-            startedAt: callStartedAtRef.current || undefined,
+            startedAt: startedIso,
             endedAt: endedIso,
             durationSeconds: callDurationSecondsRef.current,
             recordingPath,
@@ -297,7 +372,7 @@ function ActiveDialer() {
           // Updates in-memory draft cache synchronously so CallOutcomeScreen mounts in 0ms,
           // while persisting to AsyncStorage via the serialized write queue.
           void patchCallDraft(user.id, draftIdRef.current, {
-            startedAt: callStartedAtRef.current || undefined,
+            startedAt: startedIso,
             endedAt: endedIso,
             durationSeconds: callDurationSecondsRef.current,
             recordingPath,
@@ -318,6 +393,7 @@ function ActiveDialer() {
     );
 
     if (!mountedRef.current) return;
+    try { CallstateModule.clearCallAttemptSnapshot?.(); } catch {}
     if (params.enquiry_id) {
       const enquiryIdNum = Number(params.enquiry_id);
       const callbackEventId = draftIdRef.current || newCallId();
@@ -477,6 +553,7 @@ function ActiveDialer() {
               }
             }
 
+            setReturnedUncertain(false);
             setCallStarted(true);
 
             console.log(
@@ -576,6 +653,7 @@ function ActiveDialer() {
     return () => {
       mountedRef.current = false;
       if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+      if (callLogRetryTimerRef.current) clearTimeout(callLogRetryTimerRef.current);
       if (AUTO_CALL_RECORDING_ENABLED || recordingArmedRef.current) {
         void CallstateModule.stopRecording().then((path) => {
           console.log('CALL_RECORDING: cleanup path:', path);
@@ -746,6 +824,33 @@ function ActiveDialer() {
                   requestedRef.current &&
                   !navigatingRef.current
                 ) {
+                  // Layer 2 & 3: Check native Kotlin OFFHOOK telemetry & Android CallLog in case
+                  // the JS bridge missed OFFHOOK while the Phone app was foregrounded!
+                  if (recoverNativeCallAndOpenOutcome('appstate')) {
+                    return;
+                  }
+                  if (direct && !isClaimedWebsiteLead) {
+                    // Android CallLog sometimes commits ~300-600ms after the Phone screen closes.
+                    if (callLogRetryTimerRef.current) clearTimeout(callLogRetryTimerRef.current);
+                    callLogRetryTimerRef.current = setTimeout(() => {
+                      callLogRetryTimerRef.current = null;
+                      if (!mountedRef.current || outcomeAlreadyOpenedRef.current || navigatingRef.current) return;
+                      if (recoverNativeCallAndOpenOutcome('appstate_delayed')) {
+                        return;
+                      }
+                      // If caller spent >= 2s in the Phone app, offer immediate 1-tap Save Outcome
+                      // instead of silently throwing them back!
+                      const elapsedInPhone = callLaunchedAtMsRef.current
+                        ? Date.now() - callLaunchedAtMsRef.current
+                        : 0;
+                      if (elapsedInPhone >= 2000) {
+                        setReturnedUncertain(true);
+                      } else {
+                        scheduleUnstartedIdle('appstate');
+                      }
+                    }, 500);
+                    return;
+                  }
                   console.log(
                     'DIALER: Returned to app without call connection, phone state: IDLE'
                   );
@@ -810,6 +915,15 @@ function ActiveDialer() {
           }
         })
         .catch(() => {});
+    }
+
+    // Direct Dialer calls launch IMMEDIATELY (0-second countdown) because the caller just
+    // explicitly tapped the Call button. Keep the 3-second countdown for Auto Sequential Dialer.
+    if (direct) {
+      remainingCountdownSecondsRef.current = 0;
+      setCountdown(0);
+      void startCall();
+      return;
     }
 
     const initialSeconds = Math.max(1, Math.min(3, remainingCountdownSecondsRef.current || 3));
@@ -1045,6 +1159,8 @@ function ActiveDialer() {
       // Retry monitoring after the first permission grant.
       CallstateModule.startMonitoring();
       requestedRef.current = true;
+      callLaunchedAtMsRef.current = Date.now();
+      setReturnedUncertain(false);
       // Do NOT set callWasStartedRef here.
       //
       // It becomes true only when native Android
@@ -1393,17 +1509,57 @@ function ActiveDialer() {
           </Text>
 
           <Text style={styles.callingText}>
-            Call in progress
+            {returnedUncertain ? 'Finished this call?' : 'Call in progress'}
           </Text>
 
           <Text style={styles.callState}>
-            {callState}
+            {returnedUncertain ? 'Choose an action below' : callState}
           </Text>
 
           <Text style={styles.infoText}>
-            End the phone call to continue.
+            {returnedUncertain
+              ? 'If your call completed, tap below to save the call outcome.'
+              : 'End the phone call to continue.'}
           </Text>
-          {!callStarted && <Pressable style={styles.stopButton} onPress={() => {
+          {direct && !callStarted && (
+            <Pressable
+              style={[styles.resumeButton, { width: '100%', flex: 0, marginTop: 18 }]}
+              onPress={() => {
+                const startMs = callLaunchedAtMsRef.current || Date.now();
+                const endMs = Date.now();
+                callStartedAtRef.current = callStartedAtRef.current || new Date(startMs).toISOString();
+                callEndedAtRef.current = callEndedAtRef.current || new Date(endMs).toISOString();
+                callDurationSecondsRef.current = Math.max(0, Math.round((endMs - startMs) / 1000));
+                hasSeenOffhookRef.current = true;
+                callWasStartedRef.current = true;
+                void openCallOutcome();
+              }}
+            >
+              <Text style={styles.controlText}>Save Call Outcome</Text>
+            </Pressable>
+          )}
+          {direct && returnedUncertain && (
+            <Pressable
+              style={[styles.pauseButton, { width: '100%', flex: 0, marginTop: 12 }]}
+              onPress={() => {
+                requestedRef.current = false;
+                setReturnedUncertain(false);
+                setCallRequested(false);
+                void startCall();
+              }}
+            >
+              <Text style={styles.controlText}>Call Again</Text>
+            </Pressable>
+          )}
+          {!callStarted && <Pressable style={[styles.stopButton, { width: '100%' }]} onPress={() => {
+            if (returnedUncertain) {
+              if (params.enquiry_id) {
+                router.replace({ pathname: '/enquiry-details' as never, params: { id: params.enquiry_id } });
+              } else {
+                router.replace('/direct-dialer');
+              }
+              return;
+            }
             Alert.alert('Call did not start?', 'If the phone call was cancelled before Android reported OFFHOOK, return to the dialer.', [
               { text: 'Stay', style: 'cancel' },
               {
@@ -1420,7 +1576,7 @@ function ActiveDialer() {
                 },
               },
             ]);
-          }}><Text style={styles.stopButtonText}>Call did not start?</Text></Pressable>}
+          }}><Text style={styles.stopButtonText}>{returnedUncertain ? 'Back to Direct Dialer' : 'Call did not start?'}</Text></Pressable>}
         </View>
       )}
     </View>

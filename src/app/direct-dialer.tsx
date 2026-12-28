@@ -1,5 +1,5 @@
 import { maskPhoneNumber } from '@/utils/phoneMask';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import {
   ActivityIndicator,
@@ -20,6 +20,7 @@ import { useAppStyles, useAppTheme, type AppColors } from '@/context/AppThemeCon
 import { apiRequest } from '@/services/api';
 import { uploadDraftRecording } from '@/services/recordingUploads';
 import { listCallDrafts, removeCallDraft, type CallDraft } from '@/services/callDrafts';
+import type { Lead } from '@/types';
 
 const KEYPAD_ROWS = [
   [
@@ -44,9 +45,17 @@ const KEYPAD_ROWS = [
   ],
 ];
 
+type IndexedLead = {
+  lead: Lead;
+  nameLower: string;
+  digits: string;
+};
+
 export default function DirectDialerScreen() {
   const { phone_number } = useLocalSearchParams<{ phone_number?: string }>();
-  const [phone, setPhone] = useState(phone_number || '');
+  const initialPhone = phone_number || '';
+  const [phone, setPhone] = useState(initialPhone);
+  const [filterQuery, setFilterQuery] = useState(initialPhone);
   const [leadId, setLeadId] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [drafts, setDrafts] = useState<CallDraft[]>([]);
@@ -56,6 +65,11 @@ export default function DirectDialerScreen() {
   const { colors } = useAppTheme();
   const mounted = useRef(false);
   const calling = useRef(false);
+  const phoneRef = useRef(phone);
+  phoneRef.current = phone;
+  // Keep cursor selection strictly in a ref (never a controlled `selection` prop on Android TextInput)
+  // to avoid the double-render feedback loop that makes keypad typing feel sluggish/sticky.
+  const selectionRef = useRef({ start: initialPhone.length, end: initialPhone.length });
 
   useFocusEffect(
     useCallback(() => {
@@ -66,7 +80,9 @@ export default function DirectDialerScreen() {
             if (mounted.current) setDrafts(items);
           })
           .catch(() => {
-            Alert.alert('Drafts unavailable', 'Could not read saved call drafts.');
+            if (mounted.current) {
+              Alert.alert('Drafts unavailable', 'Could not read saved call drafts.');
+            }
           });
       }
       return () => {
@@ -75,46 +91,88 @@ export default function DirectDialerScreen() {
     }, [user?.id])
   );
 
+  // Pre-index all assigned leads ONCE whenever `leads` updates so digit taps run in O(1).
+  const leadIndex = useMemo(() => {
+    const byId = new Map<string, Lead>();
+    const byExactDigits = new Map<string, Lead>();
+    const searchable: IndexedLead[] = new Array(leads.length);
+    for (let i = 0; i < leads.length; i++) {
+      const l = leads[i];
+      const digits = l.phone.replace(/[^0-9]/g, '');
+      byId.set(l.id, l);
+      if (digits && !byExactDigits.has(digits)) {
+        byExactDigits.set(digits, l);
+      }
+      searchable[i] = {
+        lead: l,
+        nameLower: l.name.toLowerCase(),
+        digits,
+      };
+    }
+    return { byId, byExactDigits, searchable };
+  }, [leads]);
+
+  // Debounce list filtering only when a caller has a large lead list (>40 leads)
+  // so keypad entry stays 60 FPS even with thousands of assigned leads.
+  useEffect(() => {
+    if (leads.length <= 40) {
+      setFilterQuery(phone);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setFilterQuery(phone);
+    }, 110);
+    return () => clearTimeout(timer);
+  }, [phone, leads.length]);
+
   const matchedLead = useMemo(() => {
     if (leadId) {
-      return leads.find((item) => item.id === leadId);
+      return leadIndex.byId.get(leadId);
     }
     // Display only an exact formatted-number match. The server resolves identity.
     const clean = phone.replace(/[^0-9]/g, '');
-    return clean ? leads.find(l => l.phone.replace(/[^0-9]/g, '') === clean) : undefined;
-  }, [leadId, phone, leads]);
+    return clean ? leadIndex.byExactDigits.get(clean) : undefined;
+  }, [leadId, phone, leadIndex]);
 
-  const selection = useRef({ start: phone.length, end: phone.length });
-  const [nativeSelection, setNativeSelection] = useState(selection.current);
-  const replaceSelection = (text: string, backspace = false) => {
-    if (busy) return;
-    const end = Math.min(selection.current.end, phone.length);
-    const start = Math.min(selection.current.start, end);
+  const replaceSelection = useCallback((text: string, backspace = false) => {
+    if (calling.current) return;
+    const current = phoneRef.current;
+    const end = Math.min(selectionRef.current.end, current.length);
+    const start = Math.min(selectionRef.current.start, end);
     const from = backspace && start === end ? Math.max(0, start - 1) : start;
-    const next = phone.slice(0, from) + text + phone.slice(end);
+    const next = current.slice(0, from) + text + current.slice(end);
+    const nextCursor = from + text.length;
+    selectionRef.current = { start: nextCursor, end: nextCursor };
+    phoneRef.current = next;
     setPhone(next);
     setLeadId(undefined);
-    selection.current = { start: from + text.length, end: from + text.length };
-    setNativeSelection(selection.current);
-  };
-  const handleDigitPress = (digit: string) => replaceSelection(digit);
-  const handleZeroLongPress = () => replaceSelection('+');
-  const handleDelete = () => replaceSelection('', true);
-  const handleClear = () => {
-    if (busy) return;
-    setPhone('');
-    selection.current = { start: 0, end: 0 };
-    setNativeSelection(selection.current);
-    setLeadId(undefined);
-  };
+  }, []);
 
-  const handleSelectLead = (selectedId: string, selectedPhone: string) => {
-    if (busy) return;
-    selection.current = { start: selectedPhone.length, end: selectedPhone.length };
-    setNativeSelection(selection.current);
+  const handleDigitPress = useCallback((digit: string) => replaceSelection(digit), [replaceSelection]);
+  const handleZeroLongPress = useCallback(() => replaceSelection('+'), [replaceSelection]);
+  const handleDelete = useCallback(() => replaceSelection('', true), [replaceSelection]);
+  const handleClear = useCallback(() => {
+    if (calling.current) return;
+    selectionRef.current = { start: 0, end: 0 };
+    phoneRef.current = '';
+    setPhone('');
+    setLeadId(undefined);
+  }, []);
+
+  const handleSelectLead = useCallback((selectedId: string, selectedPhone: string) => {
+    if (calling.current) return;
+    selectionRef.current = { start: selectedPhone.length, end: selectedPhone.length };
+    phoneRef.current = selectedPhone;
     setPhone(selectedPhone);
     setLeadId(selectedId);
-  };
+  }, []);
+
+  const handlePhoneTextChange = useCallback((value: string) => {
+    phoneRef.current = value;
+    selectionRef.current = { start: value.length, end: value.length };
+    setPhone(value);
+    setLeadId(undefined);
+  }, []);
 
   const call = async () => {
     if (calling.current || !token) return;
@@ -122,7 +180,7 @@ export default function DirectDialerScreen() {
       Alert.alert('Android required', 'Cellular calling is available on Android devices.');
       return;
     }
-    const dialedNumber = phone.trim();
+    const dialedNumber = phoneRef.current.trim();
     const digitsOnly = dialedNumber.replace(/[^0-9]/g, '').replace(/^00/, '');
     if (!/^\+?[0-9 ().-]+$/.test(dialedNumber) || digitsOnly.length < 7 || digitsOnly.length > 15) {
       Alert.alert('Invalid number', 'Enter a phone number with 7 to 15 digits.');
@@ -131,20 +189,25 @@ export default function DirectDialerScreen() {
     calling.current = true;
     setBusy(true);
     try {
-      const selected = leads.find((item) => item.id === leadId);
-      const target = await apiRequest<{ phone_number: string; lead: number | null; lead_name: string | null; service_code?: string; is_claimed?: boolean }>(
-        '/calls/resolve/',
-        {
-          method: 'POST',
-          body: selected ? { lead: Number(selected.id) } : { phone_number: dialedNumber },
-          token,
-        }
-      );
+      const selected = leadId ? leadIndex.byId.get(leadId) : undefined;
+      const target = await apiRequest<{
+        phone_number: string;
+        lead: number | null;
+        lead_name: string | null;
+        service_code?: string;
+        is_claimed?: boolean;
+      }>('/calls/resolve/', {
+        method: 'POST',
+        body: selected ? { lead: Number(selected.id) } : { phone_number: dialedNumber },
+        token,
+        timeoutMs: 8000,
+      });
       if (mounted.current) {
         router.push({
           pathname: '/dialer',
           params: {
             direct: '1',
+            attempt: String(Date.now()),
             phone_number: target.phone_number,
             id: target.lead ? String(target.lead) : '',
             name: target.lead_name || target.phone_number,
@@ -162,12 +225,22 @@ export default function DirectDialerScreen() {
   };
 
   const filteredLeads = useMemo(() => {
-    const clean = phone.trim().toLowerCase();
+    const clean = filterQuery.trim().toLowerCase();
+    const cleanDigits = clean.replace(/[^0-9]/g, '');
     if (!clean) return leads.slice(0, 15);
-    return leads
-      .filter((l) => l.name.toLowerCase().includes(clean) || l.phone.includes(clean))
-      .slice(0, 15);
-  }, [leads, phone]);
+    const out: Lead[] = [];
+    for (let i = 0; i < leadIndex.searchable.length && out.length < 15; i++) {
+      const item = leadIndex.searchable[i];
+      if (
+        item.nameLower.includes(clean) ||
+        item.lead.phone.includes(clean) ||
+        (cleanDigits.length >= 3 && item.digits.includes(cleanDigits))
+      ) {
+        out.push(item.lead);
+      }
+    }
+    return out;
+  }, [leads, leadIndex, filterQuery]);
 
   return (
     <SafeAreaView style={styles.container}>
@@ -180,7 +253,7 @@ export default function DirectDialerScreen() {
           <AnimatedBackButton />
           <View style={styles.headerCenter}>
             <Text style={styles.headerTitle}>Direct Dialer</Text>
-            <Text style={styles.headerSubtitle}>Keypad calling & assigned leads</Text>
+            <Text style={styles.headerSubtitle}>Instant keypad calling &amp; assigned leads</Text>
           </View>
           {phone.length > 0 ? (
             <Pressable
@@ -200,7 +273,6 @@ export default function DirectDialerScreen() {
         <View style={styles.displayCard}>
           <View style={styles.numberRow}>
             <TextInput
-              selection={nativeSelection}
               style={styles.numberText}
               value={phone}
               placeholder="Enter number"
@@ -208,8 +280,10 @@ export default function DirectDialerScreen() {
               accessibilityLabel="Phone number"
               keyboardType="phone-pad"
               editable={!busy}
-              onChangeText={value => { setPhone(value); setLeadId(undefined); }}
-              onSelectionChange={({ nativeEvent }) => { selection.current = nativeEvent.selection; setNativeSelection(nativeEvent.selection); }}
+              onChangeText={handlePhoneTextChange}
+              onSelectionChange={({ nativeEvent }) => {
+                selectionRef.current = nativeEvent.selection;
+              }}
             />
 
             {phone.length > 0 && (
@@ -346,43 +420,58 @@ export default function DirectDialerScreen() {
                     </Pressable>
                   ) : null}
 
-                  {!!draft.savedCallId && !!draft.recordingPath && <View>
-                    <Text style={styles.draftSub}>Call #{draft.savedCallId} saved. {draft.recordingStatus === 'uploaded' ? 'Cleanup pending' : 'Recording pending'}; attempts: {draft.recordingAttempts || 0}</Text>
-                    {!!draft.recordingError && <Text style={styles.draftSub}>{draft.recordingError}</Text>}
-                    <Pressable accessibilityRole="button" style={[styles.continueButton, { minHeight: 44, justifyContent: 'center' }]} disabled={busy} onPress={async () => {
-                      if (!user || !token || busy) return;
-                      setBusy(true);
-                      try { await uploadDraftRecording(user.id, draft.id, token); }
-                      catch (error) { Alert.alert('Recording retained', String(error)); }
-                      finally {
-                        setBusy(false);
-                        void listCallDrafts(user.id).then(setDrafts).catch(console.warn);
-                      }
-                    }}><Text style={styles.continueButtonText}>Retry recording / cleanup</Text></Pressable>
-                  </View>}
-                  {!draft.recordingPath && <Pressable
-                    style={styles.discardButton}
-                    onPress={() =>
-                      Alert.alert(
-                        'Discard draft?',
-                        'This only removes the draft from this device.',
-                        [
-                          { text: 'Keep', style: 'cancel' },
-                          {
-                            text: 'Discard',
-                            style: 'destructive',
-                            onPress: () => {
-                              void removeCallDraft(draft.userId, draft.id).then(() =>
-                                setDrafts((items) => items.filter((i) => i.id !== draft.id))
-                              );
+                  {!!draft.savedCallId && !!draft.recordingPath && (
+                    <View>
+                      <Text style={styles.draftSub}>
+                        Call #{draft.savedCallId} saved. {draft.recordingStatus === 'uploaded' ? 'Cleanup pending' : 'Recording pending'}; attempts: {draft.recordingAttempts || 0}
+                      </Text>
+                      {!!draft.recordingError && <Text style={styles.draftSub}>{draft.recordingError}</Text>}
+                      <Pressable
+                        accessibilityRole="button"
+                        style={[styles.continueButton, { minHeight: 44, justifyContent: 'center' }]}
+                        disabled={busy}
+                        onPress={async () => {
+                          if (!user || !token || busy) return;
+                          setBusy(true);
+                          try {
+                            await uploadDraftRecording(user.id, draft.id, token);
+                          } catch (error) {
+                            Alert.alert('Recording retained', String(error));
+                          } finally {
+                            setBusy(false);
+                            void listCallDrafts(user.id).then(setDrafts).catch(console.warn);
+                          }
+                        }}
+                      >
+                        <Text style={styles.continueButtonText}>Retry recording / cleanup</Text>
+                      </Pressable>
+                    </View>
+                  )}
+                  {!draft.recordingPath && (
+                    <Pressable
+                      style={styles.discardButton}
+                      onPress={() =>
+                        Alert.alert(
+                          'Discard draft?',
+                          'This only removes the draft from this device.',
+                          [
+                            { text: 'Keep', style: 'cancel' },
+                            {
+                              text: 'Discard',
+                              style: 'destructive',
+                              onPress: () => {
+                                void removeCallDraft(draft.userId, draft.id).then(() =>
+                                  setDrafts((items) => items.filter((i) => i.id !== draft.id))
+                                );
+                              },
                             },
-                          },
-                        ]
-                      )
-                    }
-                  >
-                    <Text style={styles.discardButtonText}>Discard</Text>
-                  </Pressable>}
+                          ]
+                        )
+                      }
+                    >
+                      <Text style={styles.discardButtonText}>Discard</Text>
+                    </Pressable>
+                  )}
                 </View>
               </View>
             ))}
@@ -792,6 +881,7 @@ const createStyles = (colors: AppColors) =>
       borderColor: colors.border,
       borderRadius: 12,
       paddingVertical: 10,
+      paddingHorizontal: 16,
       marginHorizontal: 20,
       marginBottom: 10,
     },
